@@ -6680,14 +6680,9 @@ public enum ExperimentStore {
             advisories.append(singleCoder)
         }
         // A draft condition from a sweep whose run is not in this workspace:
-        // the selection gate could not check how its grid was scored, and
-        // says so rather than guess. Server twin: `freeze_advisories`.
-        for finding in HeldSweepConditions.draftFindings(for: manifest)
-        where finding.outcome == .unchecked {
-            advisories.append(HeldSweepConditions.uncheckedAdvisory(manifest.name, finding))
-        }
-        // Whether the concept's recipe is still the one its sweep measured,
-        // where the sweep's record is not here to say.
+        // the selection gate could not check how its grid was scored, or
+        // whether the concept's recipe is still the one it measured, and says
+        // so once rather than guess. Server twin: `freeze_advisories`.
         advisories += RecipeSinceSweep.freezeAdvisories(for: manifest)
         // An earlier sweep's choice a later sweep left standing, and a study
         // with nothing to run. Server twin: `freeze_advisories`.

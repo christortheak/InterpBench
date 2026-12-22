@@ -352,13 +352,26 @@ public enum AgentPromotion {
                     .promotionEvidence,
                     RecipeSinceSweep.promotionRefusal(concept, restsOn ?? "", differences),
                     repair: RecipeSinceSweep.promotionRepair(
-                        manifest, concept, layer: layer, alpha: alpha))
+                        manifest, concept, layer: layer, alpha: alpha,
+                        extractFirst: RecipeSinceSweep.needsExtraction(
+                            manifest, concept, sweepRun: restsOn)))
             }
             let said = RecipeSinceSweep.changedSentence(concept, restsOn ?? "", differences)
             recipeChanged = said
             log("⚠︎ \(said); the agent carries none of them")
         case .cannotTell(let reason):
             let line = RecipeSinceSweep.cannotTellNote(concept, reason)
+            log("⚠︎ \(line)")
+            note(line)
+        }
+        // A sweep whose baseline was generated again at a resume says so on
+        // its recommendation: a mark, never a gate, and the agent carries it.
+        // Only the server engine resumes a sweep, so only it writes the mark
+        // (`sweep_baseline`).
+        let regenerated = selection?.carried.fields["baselineRegeneratedAtResume"]
+        var regeneratedNote: String?
+        if case .string(let line)? = selection?.carried.fields["baselineRegeneratedAtResumeNote"] {
+            regeneratedNote = line
             log("⚠︎ \(line)")
             note(line)
         }
@@ -542,6 +555,8 @@ public enum AgentPromotion {
             promotionKey: key,
             poleProvenance: poleProvenance)
         promotion.recipeChangedSinceSweep = recipeChanged
+        promotion.baselineRegeneratedAtResume = regenerated
+        promotion.baselineRegeneratedAtResumeNote = regeneratedNote
         // A deferred sweep's certificate names the run that judged it too.
         promotion.judgmentRun = judged?.judgmentRun
             ?? (recommended == nil ? nil : selection.flatMap {

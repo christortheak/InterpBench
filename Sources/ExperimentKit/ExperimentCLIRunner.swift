@@ -4547,9 +4547,7 @@ public struct ExperimentCLIRunner: Sendable {
                 // answer rules hold back (freeze refuses it), or whose sweep
                 // could not be checked, or whose concept's recipe has changed
                 // since its sweep. Server twin: the client's `verify`.
-                for (code, note) in HeldSweepConditions.verifyAdvisories(manifest)
-                    + RecipeSinceSweep.verifyAdvisories(manifest)
-                {
+                for (code, note) in RecipeSinceSweep.verifyAdvisories(manifest) {
                     sink.err("ADVISORY: \(note)\n")
                     capabilityAdvisories.append(.init(code, note))
                 }

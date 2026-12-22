@@ -1612,6 +1612,1294 @@
         "variantConditions": []
       },
       "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then the commit it was",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a short commit at the sweep, then the whole one",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then a short form of the commit it was",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the study names model revision 'aaaaaa' and sweep run '20260707T000001000-exp-study-sweep' names 'main', and no vector of 'fear' in the run shows whether they are the same commit"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then a form too short to be a commit",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "differences": [
+          "revision (now: bbbbbbbbbbbb…, in the sweep: aaaaaaaaaaaa…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then another commit",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "differences": [
+          "revision (now: bbbbbbbbbbbb, in the sweep: aaaaaaaaaaaa…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then another short commit",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "bbbbbbbbbbbb",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the study names model revision 'main' and sweep run '20260707T000001000-exp-study-sweep' names 'aaaaaaaaaaaa…', and no vector of 'fear' in the run shows whether they are the same commit"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the whole commit at the sweep, then a branch",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the study names model revision 'main' and sweep run '20260707T000001000-exp-study-sweep' names 'dev', and no vector of 'fear' in the run shows whether they are the same commit"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "dev",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "one branch, then another",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the study names model revision 'aaaaaaaaaaaa…' and sweep run '20260707T000001000-exp-study-sweep' names 'main', and no vector of 'fear' in the run shows whether they are the same commit"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then a commit, and the run kept no vector",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the study names model revision 'aaaaaaaaaaaa…' and sweep run '20260707T000001000-exp-study-sweep' names 'aaaaaaaaaaaa', and no vector of 'fear' in the run shows whether they are the same commit"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a short commit at the sweep, then the whole one, and the run kept no vector",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the study names model revision 'aaaaaaaaaaaa…' and sweep run '20260707T000001000-exp-study-sweep' names 'main', and no vector of 'fear' in the run shows whether they are the same commit"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then a commit, and the vector records the branch",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "main"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the study names model revision 'aaaaaaaaaaaa…' and sweep run '20260707T000001000-exp-study-sweep' names 'main', and no vector of 'fear' in the run shows whether they are the same commit"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "main",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a branch at the sweep, then a commit, and the vector records no revision",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {}
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "another whole commit, though the vector records the one now pinned",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "differences": [
+          "revision (now: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab, in the sweep: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "two commits alike to the last character",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaab",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "revision (now: aaaaaaaaaaaaaaaaaaaacccc…, in the sweep: aaaaaaaaaaaaaaaaaaaaaaaa…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "two commits alike for twenty characters",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaacccccccccccccccccccc",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "differences": [
+          "revision (now: bbbbbbbbbbbb…, in the sweep: aaaaaaaaaaaa…)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "no revision at the sweep, then another commit than it ran on",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the revision was unpinned after the sweep",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "cannotTell",
+        "reason": "the model revision is pinned in only one of the study and sweep run '20260707T000001000-exp-study-sweep', and the run holds no vector of 'fear' that records revision aaaaaaaaaaaa…"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "the revision was unpinned after the sweep, and the run kept no vector",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": null
     }
   ],
   "sidecar": {

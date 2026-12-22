@@ -70,7 +70,7 @@ import Testing
 
     @Test func theComparisonAnswersAsTheContractSays() throws {
         let contract = try contract()
-        #expect(contract.recipe.count >= 19)
+        #expect(contract.recipe.count >= 37)
         for entry in contract.recipe {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "recipe-since-sweep") { _ in
                 if let snapshot = entry.inTheSweep, snapshot != .null {
@@ -395,6 +395,143 @@ import Testing
             #expect(ExperimentStore.freezeAdvisories(for: study).contains(note))
             let verified = await mac(["verify", "s"])
             #expect(verified.exit == 0 && verified.text.contains(note), "\(verified.text)")
+        }
+    }
+
+    // MARK: - Follow-ups: the pinned commit, the mark, and what is printed
+
+    /// Swept at `main` or a short commit, then pinned to the commit it was,
+    /// as the app's Set Revision does: the same recipe, for promotion and
+    /// freeze alike. Another commit is another recipe.
+    @Test(arguments: ["branch", "short"])
+    func pinningTheCommitTheSweepRanOnChangesNothing(_ kind: String) async throws {
+        try await withWorkspace(kind) { _, built in
+            try ExperimentStore.setModelRevision(
+                String(repeating: "a", count: 40), experimentName: "s")
+            let study = try ExperimentStore.load(name: "s")
+            #expect(RecipeSinceSweep.freezeOutcome(study, name: "s") == nil)
+            #expect(RecipeSinceSweep.verifyAdvisories(study).isEmpty)
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.promotedBy == "criterion" && agent.promotion?.metrics != nil)
+            #expect(agent.promotion?.recipeChangedSinceSweep == nil)
+            #expect(try injected(agent) == sweptDirection(built.sweepRun))
+
+            try ExperimentStore.setModelRevision(
+                String(repeating: "b", count: 40), experimentName: "s")
+            let refusal = try #require(
+                RecipeSinceSweep.freezeOutcome(ExperimentStore.load(name: "s"), name: "s"))
+            #expect(refusal.refusal.hasSuffix(
+                "revision (now: bbbbbbbbbbbb…, in the sweep: aaaaaaaaaaaa…)"))
+        }
+    }
+
+    /// The server engine's mark on a recommendation whose baseline was
+    /// generated again reaches the agent, its notes, and the log; an unmarked
+    /// one gains no key. The mark is copied whole, whatever it holds.
+    @Test(arguments: ["regenerated", "unrecorded", "swept"])
+    func theRegeneratedBaselineMarkReachesTheAgent(_ kind: String) async throws {
+        let marked = kind != "swept"
+        try await withWorkspace(kind) { root, built in
+            var notes: [String] = []
+            var lines: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear",
+                note: { notes.append($0) }, log: { lines.append($0) })
+            #expect(record.artifact.promotion?.promotedBy == "criterion")
+            func fields(_ url: URL, _ key: String) throws -> [String: JSONValue] {
+                guard case .object(let all) = try JSONDecoder().decode(
+                    JSONValue.self, from: Data(contentsOf: url)),
+                    case .object(let found)? = all[key]
+                else { return [:] }
+                return found
+            }
+            let saved = try fields(record.url, "promotion")
+            let block = try fields(
+                root.appending(path: "runs/\(built.sweepRun)/recommendations.json"), "fear")
+            for key in ["baselineRegeneratedAtResume", "baselineRegeneratedAtResumeNote"] {
+                #expect((saved[key] != nil) == marked)
+                #expect(saved[key] == block[key])
+            }
+            guard marked else {
+                #expect(notes.isEmpty)
+                return
+            }
+            guard case .string(let said)? = block["baselineRegeneratedAtResumeNote"] else {
+                Issue.record("the sweep's block carries no note")
+                return
+            }
+            #expect(notes == [said] && lines.contains { $0.contains(said) })
+        }
+    }
+
+    /// Straight after the attach there is no vector of the new recipe: the
+    /// printed choice says to extract first. The Mac cannot extract without a
+    /// model, so the Python engine does; the promotion is run as printed.
+    @Test(arguments: [false, true])
+    func theWayToPromoteByHandExtractsFirst(_ held: Bool) async throws {
+        try await withWorkspace(held ? "held" : "reattached") { root, _ in
+            let first = "extract the new vector, which is not in this workspace yet "
+                + "(steerlab-cli experiment extract s), then "
+            let study = try ExperimentStore.load(name: "s")
+            var printed = ""
+            if held {
+                let notes = RecipeSinceSweep.verifyAdvisories(study)
+                #expect(notes.count == 1 && notes[0].0 == .sweepRecommendationHeld)
+                #expect(notes[0].1.components(separatedBy: "choose one: ").count == 2)
+                #expect(notes[0].1.contains("before the answer rules"))
+                #expect(notes[0].1.contains("it was earned by a different recipe"))
+                printed = try #require(
+                    RecipeSinceSweep.freezeOutcome(study, name: "s")).repairAction
+                #expect(notes[0].1.contains(first))
+            } else {
+                do {
+                    _ = try AgentPromotion.promote(
+                        experimentName: "s", concept: "fear", log: { _ in })
+                } catch let error as ExperimentError {
+                    printed = try #require(error.lifecycleRefusal?.repairAction)
+                }
+            }
+            #expect(printed.contains(first), "\(printed)")
+            _ = try python(root, "extract")
+            #expect(
+                !RecipeSinceSweep.needsExtraction(study, "fear", sweepRun: nil))
+            let command = try #require(
+                printed.firstMatch(
+                    of: #/steerlab-cli experiment (promote s fear --cell \S+) --reason "(.*?)"/#))
+            let promoted = await mac(
+                command.1.split(separator: " ").map(String.init)
+                    + ["--reason", String(command.2)])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            let agent = try #require(agents().first)
+            #expect(try injected(agent) == [0, 1])
+            #expect(agent.promotion?.metrics == nil && agent.promotion?.control == nil)
+            #expect(agent.promotion?.recipeChangedSinceSweep != nil)
+        }
+    }
+
+    /// A study that reasons asks two questions of a sweep folder that is not
+    /// here, and says so once.
+    @Test func aMissingFolderIsSaidOnce() async throws {
+        try await withWorkspace("swept") { root, built in
+            try FileManager.default.moveItem(
+                at: root.appending(path: "runs/\(built.sweepRun)"),
+                to: root.appending(path: "elsewhere"))
+            var study = try ExperimentStore.load(name: "s")
+            study.modelID = "Qwen/Qwen3-8B"
+            study.reasoningEffort = "medium"
+            study.reasoningMaxTokens = 16
+            try ExperimentStore.save(study)
+            let notes = RecipeSinceSweep.verifyAdvisories(study)
+            #expect(notes.count == 1 && notes.first?.0 == .sweepScoringUnchecked)
+            let verified = await mac(["verify", "s"])
+            #expect(
+                verified.text.components(separatedBy: built.sweepRun).count == 2,
+                "\(verified.text)")
+            #expect(
+                ExperimentStore.freezeAdvisories(for: study)
+                    .filter { $0.contains(built.sweepRun) }.count == 1)
         }
     }
 }

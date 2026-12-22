@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 
 from . import command_vocabulary as vocabulary
@@ -83,6 +84,47 @@ def _reworded(difference: str) -> str:
         ", artifact: ", ", in the sweep: ", 1)
 
 
+def _commit(value, shortest: int = 7) -> bool:
+    """Whether ``value`` is spelled as a commit: ``shortest`` to 40 lowercase
+    hexadecimal characters. A branch or a tag is not."""
+    return isinstance(value, str) and re.fullmatch(
+        "[0-9a-f]{%d,40}" % shortest, value) is not None
+
+
+def _settle_revision(now, then, kept) -> tuple[str, str | None]:
+    """Whether the model revision ``now`` is the one the sweep ran on, where
+    the study at the sweep said ``then`` and the vector the sweep kept records
+    ``kept``; and, for :data:`DIFFERENT`, the revision the sweep ran on.
+
+    Equal spellings are the same. Otherwise the vector decides: the same when
+    it records ``now`` (a commit may be shortened), different when it records
+    another full commit. A branch name now, a vector that records no commit,
+    or no vector settles nothing, unless both spellings are full commits."""
+    if now == then:
+        return SAME, None
+    if isinstance(kept, str) and kept:
+        if now is None:  # no longer pinned: the sweep ran on what it pinned
+            return (SAME if kept == then else CANNOT_TELL), None
+        if kept == now or (_commit(kept) and _commit(now)
+                           and (kept.startswith(now) or now.startswith(kept))):
+            return SAME, None
+        if _commit(now) and _commit(kept, 40):
+            return DIFFERENT, kept
+    if _commit(now, 40) and _commit(then, 40):
+        return DIFFERENT, then
+    return CANNOT_TELL, None
+
+
+def _told_apart(a: str, b: str) -> tuple[str, str]:
+    """Two different revisions, shortened as every hash is, and further only
+    as far as they still read differently."""
+    shown = recipe_identity._display(a), recipe_identity._display(b)
+    if shown[0] != shown[1]:
+        return shown
+    keep = len(os.path.commonprefix([a, b])) + 4
+    return tuple(v if len(v) <= keep else v[:keep] + "…" for v in (a, b))
+
+
 def compare(manifest, concept: str, sweep_run, root) -> Comparison:
     """``concept``'s recipe in ``manifest`` (and its pinned source) against
     the study as the sweep run ``sweep_run`` recorded it."""
@@ -111,21 +153,32 @@ def compare(manifest, concept: str, sweep_run, root) -> Comparison:
         return _cannot_tell(f"the recipe of '{concept}' cannot be read from the study "
                             f"and the experiment.json of sweep run '{sweep_run}'")
 
-    # A revision only one side pins: a study may pin its revision after a
-    # sweep that ran on that same revision, so a null proves no change. The
-    # vector the sweep kept says which revision it was built on.
-    unpinned = None
-    if required.get("revision") != swept.get("revision") \
-            and None in (required.get("revision"), swept.get("revision")):
-        pinned = required.get("revision") or swept.get("revision")
-        kept = _read_object(os.path.join(run_dir, f"{concept}.json")) or {}
-        if kept.get("revision") != pinned:
-            unpinned = (f"the model revision is pinned in only one of the study and "
-                        f"sweep run '{sweep_run}', and the run holds no vector of "
-                        f"'{concept}' that records revision {pinned[:12]}…")
-        swept = {**swept, "revision": required.get("revision")}
+    # A revision is a name for the weights, not the weights: a study may pin
+    # the commit its `main` was after the sweep, or pin one it never named.
+    # The vector the sweep kept says which revision it was built on.
+    unsettled = None
+    now_revision, then_revision = required.get("revision"), swept.get("revision")
+    kept = (_read_object(os.path.join(run_dir, f"{concept}.json")) or {}).get("revision") \
+        if now_revision != then_revision else None
+    settled, measured = _settle_revision(now_revision, then_revision, kept)
+    if settled == CANNOT_TELL:
+        if None in (now_revision, then_revision):
+            unsettled = (f"the model revision is pinned in only one of the study and "
+                         f"sweep run '{sweep_run}', and the run holds no vector of "
+                         f"'{concept}' that records revision "
+                         f"{(now_revision or then_revision)[:12]}…")
+        else:
+            unsettled = (f"the study names model revision "
+                         f"'{recipe_identity._display(now_revision)}' and sweep run "
+                         f"'{sweep_run}' names "
+                         f"'{recipe_identity._display(then_revision)}', and no vector of "
+                         f"'{concept}' in the run shows whether they are the same commit")
+    swept = {**swept, "revision": measured if settled == DIFFERENT else now_revision}
 
-    differences = [_reworded(d) for d in recipe_identity.diff_fields(required, swept)]
+    differences = [
+        "revision (now: {}, in the sweep: {})".format(*_told_apart(now_revision, measured))
+        if settled == DIFFERENT and d.startswith("revision (") else _reworded(d)
+        for d in recipe_identity.diff_fields(required, swept)]
     source_now, source_then = pinned_source(now), pinned_source(then)
     unhashed = False
     if source_now is not None and source_then is not None:
@@ -141,8 +194,8 @@ def compare(manifest, concept: str, sweep_run, root) -> Comparison:
     if unhashed:
         return _cannot_tell(f"the study or sweep run '{sweep_run}' does not record "
                             f"which artifact '{concept}' was pinned to")
-    if unpinned is not None:
-        return _cannot_tell(unpinned)
+    if unsettled is not None:
+        return _cannot_tell(unsettled)
     return Comparison(SAME)
 
 
@@ -174,11 +227,31 @@ def promotion_refusal(concept: str, sweep_run: str, comparison: Comparison) -> s
             "the sweep never measured")
 
 
-def promotion_repair(name: str, concept: str, layer, alpha) -> str:
+def needs_extraction(manifest, concept: str, sweep_run, root) -> bool:
+    """Whether a promotion by hand of ``concept`` would find no vector of
+    today's recipe: asked of the matcher that promotion itself uses."""
+    from . import promote
+    ref = next((c for c in manifest.concepts if c.name == concept), None)
+    try:
+        promote._matching_vector_artifact(manifest, ref, root, sweep_run=sweep_run)
+    except Exception:  # noqa: BLE001 — no usable vector, whatever the reason
+        return True
+    return False
+
+
+def _extract_first(name: str) -> str:
+    return ("extract the new vector, which is not in this workspace yet "
+            f"({vocabulary.study_verb('extract', name)}), then ")
+
+
+def promotion_repair(name: str, concept: str, layer, alpha,
+                     extract_first: bool = False) -> str:
+    """The two ways forward. ``extract_first``: :func:`needs_extraction`."""
     from . import held_sweep_conditions as held
     return ("choose one: (a) sweep again, so the scores are the new vector's: "
             + held.sweep_again(name)
-            + "; or (b) promote the cell by hand, with your reason, and the agent "
+            + "; or (b) " + (_extract_first(name) if extract_first else "")
+            + "promote the cell by hand, with your reason, and the agent "
             "carries none of the old scores: " + _by_hand(name, concept, layer, alpha))
 
 
@@ -244,21 +317,37 @@ def draft_choices(name: str, finding: DraftFinding) -> str:
             + held.declare_own(name, finding.concept, finding.layer, finding.alpha))
 
 
+def _held_and_changed_choices(name: str, d: dict, kept, finding: DraftFinding,
+                              root) -> str:
+    """The ways forward for a condition the answer rules hold back whose
+    recipe also changed: the held one's, which answer both. Promoting by hand
+    needs the new vector, so where there is none yet, extracting comes first."""
+    from . import held_sweep_conditions as held
+    from .manifest import Manifest
+    ways = held.choices(name, kept)
+    if needs_extraction(Manifest.from_dict(d), finding.concept, finding.sweep_run, root):
+        by_hand = held.promote_by_hand(name, kept.concept, kept.layer, kept.alpha)
+        ways = ways.replace(by_hand, _extract_first(name) + by_hand)
+    return ways
+
+
 def freeze_selection(name: str, d: dict, root) -> tuple[str, str] | None:
     """Freeze's ``selectionEvidence`` evidence, ``(refusal, repair)``: the
     conditions the answer rules hold back, and those whose recipe changed
-    since their sweep. A condition that is both gets the held one's ways
-    forward, which answer both."""
+    since their sweep. A condition that is both gets one list of choices."""
     from . import held_sweep_conditions as held
     kept_back = [f for f in held.draft_findings(d, root) if f.outcome == held.HELD]
-    changed = [f for f in draft_findings(d, root) if f.comparison.outcome == DIFFERENT]
+    changed = {f.condition: f for f in draft_findings(d, root)
+               if f.comparison.outcome == DIFFERENT}
     if not changed:
         return (held.refusal(name, kept_back), held.repair(name, kept_back)) \
             if kept_back else None
-    said = [held.held_sentence(f) for f in kept_back] + [draft_sentence(f) for f in changed]
+    said = [held.held_sentence(f) for f in kept_back] + [
+        draft_sentence(f) for f in changed.values()]
     both = {f.condition for f in kept_back}
-    ways = [held.choices(name, f) for f in kept_back] + [
-        draft_choices(name, f) for f in changed if f.condition not in both]
+    ways = [_held_and_changed_choices(name, d, f, changed[f.condition], root)
+            if f.condition in changed else held.choices(name, f) for f in kept_back] + [
+        draft_choices(name, f) for f in changed.values() if f.condition not in both]
     freeze_again = vocabulary.authoring(f"experiment freeze {name}")
     return (f"cannot freeze '{name}': " + "; ".join(said),
             "; and ".join(ways) + f". Then {freeze_again}. Freezing with --force "
@@ -274,22 +363,44 @@ def unchecked_advisory(finding: DraftFinding) -> str:
             "results into runs/ and verify again")
 
 
-def freeze_advisories(d: dict, root) -> list[str]:
-    return [unchecked_advisory(f) for f in draft_findings(d, root)
-            if f.comparison.outcome == CANNOT_TELL]
-
-
 def verify_advisories(name: str, d: dict, root) -> list[tuple[str, str]]:
-    """``(code, note)`` for each finding in a draft, as ``verify`` says them:
-    never a refusal there (freeze is where the condition is refused), and
-    under the two codes a held or unchecked recommendation has."""
+    """``(code, note)`` for each condition of a draft that rests on a sweep the
+    answer rules hold back or could not check
+    (:func:`held_sweep_conditions.verify_advisories`), or whose recipe changed
+    since or is not known not to have: never a refusal there (freeze is where
+    the condition is refused). A condition that is both held and changed is
+    one note, with one list of choices; and where the answer rules' check
+    already says that the sweep's folder is not here, that is said once."""
     from . import held_sweep_conditions as held
+    recipe = {f.condition: f for f in draft_findings(d, root)}
+    refuses = f". Freeze refuses it (gate '{held.GATE}'): "
     out: list[tuple[str, str]] = []
-    for finding in draft_findings(d, root):
-        if finding.comparison.outcome == DIFFERENT:
-            out.append((held.HELD_ADVISORY,
-                        draft_sentence(finding) + f". Freeze refuses it (gate '{held.GATE}'): "
-                        + draft_choices(name, finding)))
+    for kept in held.draft_findings(d, root):
+        found = recipe.get(kept.condition)
+        outcome = found.comparison.outcome if found is not None else None
+        if kept.outcome == held.UNCHECKED:
+            out.append((held.UNCHECKED_ADVISORY, held.unchecked_advisory(name, kept)))
+            if outcome == CANNOT_TELL:
+                del recipe[kept.condition]
+        elif outcome == DIFFERENT:
+            out.append((held.HELD_ADVISORY, held.held_sentence(kept) + "; "
+                        + draft_sentence(found) + refuses
+                        + _held_and_changed_choices(name, d, kept, found, root)))
+            del recipe[kept.condition]
         else:
-            out.append((held.UNCHECKED_ADVISORY, unchecked_advisory(finding)))
+            out.append((held.HELD_ADVISORY, held.verify_advisory(name, kept)))
+    for found in recipe.values():
+        if found.comparison.outcome == DIFFERENT:
+            out.append((held.HELD_ADVISORY,
+                        draft_sentence(found) + refuses + draft_choices(name, found)))
+        else:
+            out.append((held.UNCHECKED_ADVISORY, unchecked_advisory(found)))
     return out
+
+
+def freeze_advisories(d: dict, root) -> list[str]:
+    """What freeze says of a condition it could not check: ``verify``'s notes,
+    without those the gate refuses."""
+    from . import held_sweep_conditions as held
+    return [note for code, note in verify_advisories(str(d.get("name") or "?"), d, root)
+            if code == held.UNCHECKED_ADVISORY]

@@ -71,26 +71,40 @@ enum RecipeSinceSweep {
             var swept = try? RecipeIdentity.required(manifest: sweptManifest, ref: then)
         else { return unreadable }
 
-        // A revision only one side pins: a study may pin its revision after a
-        // sweep that ran on that same revision, so a null proves no change.
-        // The vector the sweep kept says which revision it was built on.
-        var unpinned: String?
-        if required.revision != swept.revision,
-            required.revision == nil || swept.revision == nil,
-            let pinned = required.revision ?? swept.revision
-        {
-            let kept = object(directory.appending(component: "\(concept).json")) ?? [:]
-            if string(kept["revision"]) != pinned {
-                unpinned =
+        // A revision is a name for the weights, not the weights: a study may
+        // pin the commit its `main` was after the sweep, or pin one it never
+        // named. The vector the sweep kept says which revision it was built on.
+        var unsettled: String?
+        let (nowRevision, thenRevision) = (required.revision, swept.revision)
+        let kept = nowRevision == thenRevision
+            ? nil : string(object(directory.appending(component: "\(concept).json"))?["revision"])
+        let settled = settleRevision(now: nowRevision, then: thenRevision, kept: kept)
+        if settled == .cannotTell {
+            if let nowRevision, let thenRevision {
+                unsettled =
+                    "the study names model revision '\(RecipeIdentity.display(nowRevision))' and "
+                    + "sweep run '\(sweepRun)' names '\(RecipeIdentity.display(thenRevision))', and "
+                    + "no vector of '\(concept)' in the run shows whether they are the same commit"
+            } else {
+                unsettled =
                     "the model revision is pinned in only one of the study and sweep run "
                     + "'\(sweepRun)', and the run holds no vector of '\(concept)' that "
-                    + "records revision \(pinned.prefix(12))…"
+                    + "records revision \((nowRevision ?? thenRevision ?? "").prefix(12))…"
             }
-            swept.revision = required.revision
+        }
+        swept.revision = nowRevision
+        var revisions: String?
+        if case .different(let measured) = settled {
+            swept.revision = measured
+            let (a, b) = toldApart(nowRevision ?? "", measured)
+            revisions = "revision (now: \(a), in the sweep: \(b))"
         }
 
         var differences = RecipeIdentity.diffFields(manifest: required, artifact: swept)
-            .map(reworded)
+            .map { difference in
+                difference.hasPrefix("revision (") ? revisions ?? reworded(difference)
+                    : reworded(difference)
+            }
         var unhashed = false
         if now.options.method == .pinnedArtifact, then.options.method == .pinnedArtifact {
             for (key, a, b) in [
@@ -116,8 +130,61 @@ enum RecipeSinceSweep {
                 "the study or sweep run '\(sweepRun)' does not record which artifact "
                     + "'\(concept)' was pinned to")
         }
-        if let unpinned { return .cannotTell(unpinned) }
+        if let unsettled { return .cannotTell(unsettled) }
         return .same
+    }
+
+    /// Whether `value` is spelled as a commit: `shortest` to 40 lowercase
+    /// hexadecimal characters. A branch or a tag is not.
+    private static func isCommit(_ value: String, shortest: Int = 7) -> Bool {
+        let bytes = value.utf8
+        return (shortest...40).contains(bytes.count)
+            && bytes.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private enum Revision: Equatable {
+        case same
+        /// The revision the sweep ran on.
+        case different(String)
+        case cannotTell
+    }
+
+    /// Whether the model revision `now` is the one the sweep ran on, where the
+    /// study at the sweep said `then` and the vector the sweep kept records
+    /// `kept`. Equal spellings are the same. Otherwise the vector decides: the
+    /// same when it records `now` (a commit may be shortened), different when
+    /// it records another full commit. A branch name now, a vector that
+    /// records no commit, or no vector settles nothing, unless both spellings
+    /// are full commits. Server twin: `recipe_since_sweep._settle_revision`.
+    private static func settleRevision(now: String?, then: String?, kept: String?) -> Revision {
+        if now == then { return .same }
+        if let kept, !kept.isEmpty {
+            // No longer pinned: the sweep ran on what it pinned.
+            guard let now else { return kept == then ? .same : .cannotTell }
+            if kept == now
+                || (isCommit(kept) && isCommit(now)
+                    && (kept.hasPrefix(now) || now.hasPrefix(kept)))
+            {
+                return .same
+            }
+            if isCommit(now), isCommit(kept, shortest: 40) { return .different(kept) }
+        }
+        if let now, let then, isCommit(now, shortest: 40), isCommit(then, shortest: 40) {
+            return .different(then)
+        }
+        return .cannotTell
+    }
+
+    /// Two different revisions, shortened as every hash is, and further only
+    /// as far as they still read differently.
+    private static func toldApart(_ a: String, _ b: String) -> (String, String) {
+        let shown = (RecipeIdentity.display(a), RecipeIdentity.display(b))
+        if shown.0 != shown.1 { return shown }
+        let keep = a.commonPrefix(with: b, options: .literal).count + 4
+        func cut(_ value: String) -> String {
+            value.count <= keep ? value : String(value.prefix(keep)) + "…"
+        }
+        return (cut(a), cut(b))
     }
 
     /// `diffFields`' wording, with the two sides this type compares.
@@ -161,12 +228,32 @@ enum RecipeSinceSweep {
             : "on the server engine: steerlab-server experiment sweep \(manifest.name)"
     }
 
+    /// Whether a promotion by hand of `concept` would find no vector of
+    /// today's recipe: asked of the matcher that promotion itself uses.
+    static func needsExtraction(
+        _ manifest: ExperimentManifest, _ concept: String, sweepRun: String?
+    ) -> Bool {
+        guard let ref = manifest.concepts.first(where: { $0.name == concept }) else { return true }
+        return (try? AgentPromotion.matchingVectorArtifact(
+            manifest: manifest, ref: ref, experimentName: manifest.name, sweepRun: sweepRun)) == nil
+    }
+
+    private static func extractFirst(_ manifest: ExperimentManifest) -> String {
+        let command = ExperimentTasks.localPinnedArtifactRefusal(manifest) == nil
+            ? "steerlab-cli experiment extract \(manifest.name)"
+            : "on the server engine: steerlab-server experiment extract \(manifest.name)"
+        return "extract the new vector, which is not in this workspace yet (\(command)), then "
+    }
+
+    /// The two ways forward, `extractFirst` as `needsExtraction` answers.
     static func promotionRepair(
-        _ manifest: ExperimentManifest, _ concept: String, layer: Int, alpha: Double
+        _ manifest: ExperimentManifest, _ concept: String, layer: Int, alpha: Double,
+        extractFirst: Bool = false
     ) -> String {
         "choose one: (a) sweep again, so the scores are the new vector's: "
             + sweepAgain(manifest)
-            + "; or (b) promote the cell by hand, with your reason, and the agent carries "
+            + "; or (b) " + (extractFirst ? Self.extractFirst(manifest) : "")
+            + "promote the cell by hand, with your reason, and the agent carries "
             + "none of the old scores: steerlab-cli experiment promote \(manifest.name) \(concept) "
             + "--cell \(HeldSweepConditions.commandCell(layer, alpha)) --reason "
             + "\"\(reasonPlaceholder)\""
@@ -227,26 +314,44 @@ enum RecipeSinceSweep {
             + HeldSweepConditions.declareOwn(manifest.name, cell)
     }
 
+    /// The ways forward for a condition the answer rules hold back whose
+    /// recipe also changed: the held one's, which answer both. Promoting by
+    /// hand needs the new vector, so where there is none yet, extracting
+    /// comes first.
+    private static func heldAndChangedChoices(
+        _ manifest: ExperimentManifest, _ kept: HeldSweepConditions.Finding, _ finding: Finding
+    ) -> String {
+        let ways = HeldSweepConditions.choices(manifest.name, kept)
+        guard needsExtraction(manifest, finding.concept, sweepRun: finding.sweepRun) else {
+            return ways
+        }
+        let byHand = HeldSweepConditions.promoteByHand(manifest.name, kept)
+        return ways.replacingOccurrences(of: byHand, with: extractFirst(manifest) + byHand)
+    }
+
     /// Freeze's `selectionEvidence` outcome: the conditions the answer rules
     /// hold back, and those whose recipe changed since their sweep. A
-    /// condition that is both gets the held one's ways forward, which answer
-    /// both. Server twin: `recipe_since_sweep.freeze_selection`.
+    /// condition that is both gets one list of choices. Server twin:
+    /// `recipe_since_sweep.freeze_selection`.
     static func freezeOutcome(
         _ manifest: ExperimentManifest, name: String
     ) -> ExperimentStore.FreezeGateOutcome? {
         let held = HeldSweepConditions.draftFindings(for: manifest).filter { $0.outcome == .held }
-        var said = held.map(HeldSweepConditions.heldSentence)
-        var ways = held.map { HeldSweepConditions.choices(name, $0) }
-        var changed = false
-        for finding in draftFindings(for: manifest) {
-            guard case .different(let differences) = finding.comparison else { continue }
-            changed = true
-            said.append(draftSentence(finding, differences))
-            if !held.contains(where: { $0.condition == finding.condition }) {
-                ways.append(draftChoices(manifest, finding))
-            }
+        let changed = draftFindings(for: manifest).compactMap { finding -> (Finding, [String])? in
+            guard case .different(let differences) = finding.comparison else { return nil }
+            return (finding, differences)
         }
-        guard changed else { return HeldSweepConditions.freezeOutcome(manifest, name: name) }
+        guard !changed.isEmpty else {
+            return HeldSweepConditions.freezeOutcome(manifest, name: name)
+        }
+        let said = held.map(HeldSweepConditions.heldSentence)
+            + changed.map { draftSentence($0.0, $0.1) }
+        let ways = held.map { kept in
+            changed.first { $0.0.condition == kept.condition }
+                .map { heldAndChangedChoices(manifest, kept, $0.0) }
+                ?? HeldSweepConditions.choices(name, kept)
+        } + changed.filter { found in !held.contains { $0.condition == found.0.condition } }
+            .map { draftChoices(manifest, $0.0) }
         return ExperimentStore.FreezeGateOutcome(
             gate: .selectionEvidence,
             refusal: "cannot freeze '\(name)': " + said.joined(separator: "; "),
@@ -264,28 +369,57 @@ enum RecipeSinceSweep {
             + "runs/ and verify again"
     }
 
-    static func freezeAdvisories(for manifest: ExperimentManifest) -> [String] {
-        draftFindings(for: manifest).compactMap { finding in
-            guard case .cannotTell(let reason) = finding.comparison else { return nil }
-            return uncheckedAdvisory(finding, reason)
-        }
-    }
-
-    /// `(advisory, note)` for each finding in a draft, as `verify` says them,
-    /// under the two codes a held or unchecked recommendation has.
+    /// `(advisory, note)` for each condition of a draft that rests on a sweep
+    /// the answer rules hold back or could not check
+    /// (`HeldSweepConditions.verifyAdvisories`), or whose recipe changed since
+    /// or is not known not to have, as `verify` says them. A condition that is
+    /// both held and changed is one note, with one list of choices; and where
+    /// the answer rules' check already says that the sweep's folder is not
+    /// here, that is said once. Server twin:
+    /// `recipe_since_sweep.verify_advisories`.
     static func verifyAdvisories(_ manifest: ExperimentManifest) -> [(CLIAdvisory, String)] {
-        draftFindings(for: manifest).compactMap { finding in
-            switch finding.comparison {
-            case .same: return nil
-            case .different(let differences):
-                return (
+        var recipe = draftFindings(for: manifest)
+        let refuses = ". Freeze refuses it (gate 'selectionEvidence'): "
+        var out: [(CLIAdvisory, String)] = []
+        for kept in HeldSweepConditions.draftFindings(for: manifest) {
+            let index = recipe.firstIndex { $0.condition == kept.condition }
+            switch (kept.outcome, index.map { recipe[$0].comparison }) {
+            case (.unchecked, let found):
+                out.append((
+                    .sweepScoringUnchecked,
+                    HeldSweepConditions.uncheckedAdvisory(manifest.name, kept)))
+                if let index, case .cannotTell? = found { recipe.remove(at: index) }
+            case (.held, .different(let differences)?):
+                let finding = recipe.remove(at: index!)
+                out.append((
                     .sweepRecommendationHeld,
-                    draftSentence(finding, differences)
-                        + ". Freeze refuses it (gate 'selectionEvidence'): "
-                        + draftChoices(manifest, finding))
-            case .cannotTell(let reason):
-                return (.sweepScoringUnchecked, uncheckedAdvisory(finding, reason))
+                    HeldSweepConditions.heldSentence(kept) + "; "
+                        + draftSentence(finding, differences) + refuses
+                        + heldAndChangedChoices(manifest, kept, finding)))
+            case (.held, _):
+                out.append((
+                    .sweepRecommendationHeld,
+                    HeldSweepConditions.verifyAdvisory(manifest.name, kept)))
             }
         }
+        for finding in recipe {
+            switch finding.comparison {
+            case .same: break
+            case .different(let differences):
+                out.append((
+                    .sweepRecommendationHeld,
+                    draftSentence(finding, differences) + refuses
+                        + draftChoices(manifest, finding)))
+            case .cannotTell(let reason):
+                out.append((.sweepScoringUnchecked, uncheckedAdvisory(finding, reason)))
+            }
+        }
+        return out
+    }
+
+    /// What freeze says of a condition it could not check: `verify`'s notes,
+    /// without those the gate refuses.
+    static func freezeAdvisories(for manifest: ExperimentManifest) -> [String] {
+        verifyAdvisories(manifest).filter { $0.0 == .sweepScoringUnchecked }.map(\.1)
     }
 }

@@ -441,6 +441,14 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         /// `metrics` or `control`. Absent everywhere else. Server twin:
         /// `recipe_since_sweep.CERTIFICATE_KEY`.
         public var recipeChangedSinceSweep: String? = nil
+        /// When the sweep's baseline was generated again at a resume: how many
+        /// cells were scored before and after it (cross-engine key
+        /// `baselineRegeneratedAtResume`, `{cellsBefore, cellsAfter}`), and the
+        /// sentence (`baselineRegeneratedAtResumeNote`), both as the sweep's
+        /// recommendation carries them. Absent everywhere else. Server twin:
+        /// `sweep_baseline.REGENERATED_KEY`.
+        public var baselineRegeneratedAtResume: ExactJSONValue? = nil
+        public var baselineRegeneratedAtResumeNote: String? = nil
         public var substrate: String
         public var appVersion: String
 
