@@ -24,7 +24,7 @@ from datetime import datetime, timezone
 from ..build_identity import engine_version
 from ..steering.vector_store import SUBSTRATE
 from . import (catalog, lifecycle_gates, model_variant, paths,
-               recipe_identity, run_epoch)
+               recipe_identity, recipe_since_sweep, run_epoch)
 from .manifest import Manifest
 
 
@@ -737,7 +737,8 @@ def promote(name: str, concept: str, agent_name: str | None = None,
                  failure_judgment_run=failure_judgment_run,
                  selection_outcome=selection_outcome, agent_name=agent_name,
                  root=root, log=log, qualification=qualification, request=request)
-    return minted if note is None else {**minted, "notes": [note]}
+    return minted if note is None else {
+        **minted, "notes": [note, *minted.get("notes", [])]}
 
 
 def _promote_pinned(manifest, ref, name: str, concept: str,
@@ -1024,6 +1025,20 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     identity, stamp the birth certificate, save the variant. The agent
     thinks at the level the sweep's cells ran at, read from the sweep run's
     own manifest snapshot, never the study's level now."""
+    # The sweep measured one recipe's vector. Asked here, where every route to
+    # an agent ends, so the routes cannot disagree.
+    rests_on = (selection or {}).get("sweepRun") or failure_sweep_run
+    since = recipe_since_sweep.compare(manifest, concept, rests_on, root)
+    recipe_changed = since.outcome == recipe_since_sweep.DIFFERENT
+    notes: list[str] = []
+    if recipe_changed and not manual_override:
+        raise PromoteError(
+            recipe_since_sweep.promotion_refusal(concept, rests_on, since),
+            gate=lifecycle_gates.PROMOTION_EVIDENCE,
+            repair=recipe_since_sweep.promotion_repair(name, concept, layer, alpha))
+    if since.outcome == recipe_since_sweep.CANNOT_TELL:
+        notes.append(recipe_since_sweep.cannot_tell_note(concept, since))
+        log(f"⚠︎ {notes[-1]}")
     # The answer rules a fresh reasoning sweep applies, for a recommendation
     # made before them: a criterion promotion of a cell that never answered,
     # or whose answers cannot be established, is held back. Held, not raised
@@ -1038,7 +1053,7 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     except PromoteError as refusal:
         held_back, answers_stamp = refusal, {}
     artifact, recipe_identity_hash = _matching_vector_artifact(
-        manifest, ref, root, pins=pins)
+        manifest, ref, root, pins=pins, sweep_run=rests_on)
     artifact_hash = _artifact_content_hash(artifact)
     if pins is not None and pins.vector_artifact_hash is not None:
         # An expected hash with NO computable actual hash must refuse.
@@ -1092,8 +1107,10 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
                     "devMaxTokens"):
             if key in selection:
                 promotion[key] = selection[key]
-        same_cell = (not manual_override or selection.get("winningCell") ==
-                     {"layer": layer, "alpha": alpha})
+        # Nor do they describe a vector built by another recipe.
+        same_cell = not recipe_changed and (
+            not manual_override or selection.get("winningCell") ==
+            {"layer": layer, "alpha": alpha})
         if same_cell:
             for key in ("metrics", "control"):
                 if key in selection:
@@ -1107,6 +1124,10 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
         promotion["judgmentRun"] = failure_judgment_run
     if selection_outcome is not None:
         promotion["selectionOutcome"] = selection_outcome
+    if recipe_changed:
+        said = recipe_since_sweep.changed_sentence(concept, rests_on, since)
+        promotion[recipe_since_sweep.CERTIFICATE_KEY] = said
+        log(f"⚠︎ {said}; the agent carries none of them")
     # WHICH bytes were injected, not merely which recipe they claim.
     if artifact_hash is not None:
         promotion["vectorArtifactHash"] = artifact_hash
@@ -1210,7 +1231,7 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
                 "new agent (--agent-name) to seat the new citation")
         return {"variant": existing["variant"], **{
             k: v for k, v in existing.items() if k != "variant"},
-            "idempotentReuse": True}
+            "idempotentReuse": True, **({"notes": notes} if notes else {})}
     if held_back is not None:
         raise held_back
 
@@ -1247,7 +1268,8 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     saved = model_variant.save_variant(variant, root)
     log(f"promoted '{concept}' → agent '{variant.name}' "
         f"(L{layer}, α{alpha:g}, {promoted_by}) → {saved['path']}")
-    return {"variant": variant.to_dict(), **saved}
+    return {"variant": variant.to_dict(), **saved,
+            **({"notes": notes} if notes else {})}
 
 
 def _sweep_run_level(sweep_run, name: str, concept: str,
@@ -1860,8 +1882,105 @@ def _newest_sweep_evidence(experiment: str, concept: str, root: str | None):
     return None
 
 
+def _source_text(source) -> str:
+    """One source's two hashes, as a refusal names them."""
+    source = source if isinstance(source, dict) else {}
+    return (f"tensor {recipe_identity._display(source.get('sha256TensorHash'))}, "
+            f"sidecar {recipe_identity._display(source.get('sha256SidecarHash'))}")
+
+
+def _of_the_pinned_source(manifest: Manifest, ref, matches: list, root,
+                          root_dir: str, pins: PromotionPins | None) -> list:
+    """The ``matches`` made from the artifact ``ref`` is pinned to.
+
+    Each run's copy of a pinned artifact records what it was copied from
+    (``pinnedFrom``), and two studies may pin one concept name to different
+    artifacts: only a copy that records BOTH hashes of this study's pin is
+    this study's vector. A copy that records no source is never chosen among
+    others; alone, or named by the caller, it passes when its tensors are the
+    pinned source's own (:func:`_equal_to_the_pinned_source`). Empty only when
+    ``matches`` is; otherwise a refusal says why none may be used. Swift
+    twin: ``AgentPromotion.ofThePinnedSource``."""
+    pin = recipe_since_sweep.pinned_source(ref)
+    named = pins.vector_artifact_id if pins is not None else None
+    if named is not None:
+        wanted = os.path.normpath(paths.resolve(named, root))
+        matches = [v for v in matches if os.path.normpath(v.id) == wanted]
+    if not matches:
+        return matches
+    ours, others, unsourced = [], [], []
+    for v in matches:
+        with open(os.path.join(v.runDirectory, f"{v.name}.json"),
+                  encoding="utf-8") as handle:
+            source = json.load(handle).get("pinnedFrom")
+        if not isinstance(source, dict) or not all(
+                source.get(key) for key in recipe_since_sweep.PIN_HASHES):
+            unsourced.append(v)
+        elif all(source[key] == pin[key] for key in recipe_since_sweep.PIN_HASHES):
+            ours.append(v)
+        else:
+            others.append((v, source))
+    if ours:
+        return ours
+    reasons = [f"vector artifact '{os.path.relpath(v.id, root_dir)}' was copied from "
+               f"another source ({_source_text(source)})" for v, source in others[-5:]]
+    alone = unsourced[0] if len(unsourced) == 1 else None
+    if alone is not None:
+        problem = _equal_to_the_pinned_source(ref, alone, root)
+        if problem is None:
+            return [alone]
+        reasons.append(f"vector artifact '{os.path.relpath(alone.id, root_dir)}' does "
+                       f"not record which vector it was copied from, and {problem}")
+    elif unsourced:
+        reasons.append(
+            f"{len(unsourced)} vector artifacts do not record which vector they were "
+            "copied from: " + ", ".join(
+                f"'{os.path.relpath(v.id, root_dir)}'" for v in unsourced[-5:]))
+    raise PromoteError(
+        f"promote: '{ref.name}' is pinned to one vector artifact "
+        f"({_source_text(pin)}), and "
+        + ("the artifact named is not a copy of it: " if named is not None
+           else "no extracted copy of it was found: ") + "; ".join(reasons),
+        gate=lifecycle_gates.ARTIFACT_PIN,
+        repair=("extract the study again, which writes a copy that records its "
+                f"source: steerlab-server experiment extract {manifest.name}. Then "
+                "promote again" + (", naming that copy" if named is not None else "")))
+
+
+def _equal_to_the_pinned_source(ref, artifact, root) -> str | None:
+    """None when ``artifact`` holds the tensors and the residual norms of the
+    source ``ref`` is pinned to, read from disk; else what is wrong. The
+    source must itself still be the pinned one: its tensor file is checked
+    against the pin first."""
+    from ..steering import vector_store
+    block = ref.vector_artifact or {}
+    path = paths.resolve_artifact(str(block.get("path") or ""), root)
+    unchecked = "the check against the pinned source could not be made: "
+    try:
+        with open(path + ".safetensors", "rb") as handle:
+            digest = hashlib.sha256(handle.read()).hexdigest()
+    except OSError:
+        return unchecked + f"'{block.get('path')}' is not in this workspace"
+    if digest != block.get("sha256TensorHash"):
+        return unchecked + f"'{block.get('path')}' is no longer the tensors the study pinned"
+    try:
+        source, source_card = vector_store.load(os.path.dirname(path), os.path.basename(path))
+        copy, copy_card = vector_store.load(artifact.runDirectory, artifact.name)
+        equal = (len(source.per_layer) == len(copy.per_layer) and all(
+            list(a) == list(b) for a, b in zip(source.per_layer, copy.per_layer)))
+    except Exception as exc:  # noqa: BLE001 — unreadable tensors prove nothing
+        return unchecked + f"the tensors could not be read ({type(exc).__name__})"
+    if not equal:
+        return "its tensors are not the pinned source's"
+    if list(source_card.residualNormPerLayer or []) != list(
+            copy_card.residualNormPerLayer or []):
+        return "its residual norms are not the pinned source's"
+    return None
+
+
 def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
-                              pins: PromotionPins | None = None):
+                              pins: PromotionPins | None = None,
+                              sweep_run: str | None = None):
     """Newest persisted vector artifact matching the experiment's FULL recipe
     identity (:mod:`recipe_identity` — the pinned cross-engine canonical form
     covering concept, model, revision, method, stimulus hash, reading
@@ -1876,6 +1995,11 @@ def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
     to a partial-field match. Substrate stays OUTSIDE the identity hash but
     remains its own criterion, exactly as before: a foreign-substrate
     artifact never matches, an unstamped-legacy one may.
+
+    For a concept pinned to an artifact the identity says only that it is
+    pinned, not to what. Its candidates must also record the pin's own source
+    (:func:`_of_the_pinned_source`), and the copy inside ``sweep_run``, the
+    run the promotion rests on, is preferred to a newer one.
     """
     try:
         required = recipe_identity.required_identity(manifest, ref)
@@ -1938,6 +2062,12 @@ def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
             matches.append(v)
         else:
             _note_different(v, sidecar, None)
+
+    if ref.options.method.is_pinned_artifact:
+        matches = _of_the_pinned_source(manifest, ref, matches, root, root_dir, pins)
+        if pins is None or pins.vector_artifact_id is None:
+            matches = [v for v in matches
+                       if os.path.basename(v.runDirectory) == sweep_run] or matches
 
     # A PINNED artifact is selected by identity, never by recency. Pinning
     # chooses WHICH artifact; it does not waive WHETHER it matches the

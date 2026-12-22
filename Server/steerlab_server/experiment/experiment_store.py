@@ -3313,6 +3313,13 @@ def freeze_advisories(d: dict, root: str | None = None) -> list[str]:
     for finding in unchecked:
         advisories.append(held_sweep_conditions.unchecked_advisory(
             str(d.get("name") or "?"), finding))
+    # Whether the concept's recipe is still the one its sweep measured, where
+    # the sweep's record is not here to say.
+    from . import recipe_since_sweep
+    try:
+        advisories += recipe_since_sweep.freeze_advisories(d, root)
+    except Exception:  # advisories must never block or sink a freeze
+        pass
     # A later sweep that gave the draft nothing leaves an earlier sweep's
     # recommendation as the choice this freeze uses: said, never a gate.
     try:
@@ -3794,11 +3801,9 @@ def _freeze_gate_evidence(name: str, d: dict, manifest: Manifest,
     git = problem(_check_git_pin_cleanliness, name, d, root)
     # A condition the study runs that rests on a sweep recommendation the
     # answer rules hold back (the decision promotion makes).
-    from . import held_sweep_conditions
-    held = [f for f in held_sweep_conditions.draft_findings(d, root)
-            if f.outcome == held_sweep_conditions.HELD]
-    selection = ((held_sweep_conditions.refusal(name, held),
-                  held_sweep_conditions.repair(name, held)) if held else None)
+    # Or whose concept is built by another recipe than the sweep measured.
+    from . import recipe_since_sweep
+    selection = recipe_since_sweep.freeze_selection(name, d, root)
     return freeze_policy.FreezeEvidence(
         jlens=jlens, variant=variant, judge=judge,
         validation_present=evidence is not None, vacuous_validation=vacuous,

@@ -6479,8 +6479,9 @@ public enum ExperimentStore {
         // into generations and judged like any other study's output.
         gate(checkJudgeEvaluationValidity)
         // A condition the study runs that rests on a sweep recommendation
-        // the answer rules hold back: the same gate freeze asks.
-        if let held = HeldSweepConditions.freezeOutcome(probe, name: probe.name) {
+        // the answer rules hold back, or on a recipe that has changed since:
+        // the same gate freeze asks.
+        if let held = RecipeSinceSweep.freezeOutcome(probe, name: probe.name) {
             gates.append(held.forced)
         }
         // Where freeze would auto-commit the workspace (shipped-app
@@ -6685,6 +6686,9 @@ public enum ExperimentStore {
         where finding.outcome == .unchecked {
             advisories.append(HeldSweepConditions.uncheckedAdvisory(manifest.name, finding))
         }
+        // Whether the concept's recipe is still the one its sweep measured,
+        // where the sweep's record is not here to say.
+        advisories += RecipeSinceSweep.freezeAdvisories(for: manifest)
         // An earlier sweep's choice a later sweep left standing, and a study
         // with nothing to run. Server twin: `freeze_advisories`.
         advisories += SweepDraftNotes.earlierChoiceAdvisories(for: manifest)
@@ -7530,13 +7534,14 @@ public enum ExperimentStore {
                 FreezePolicy.dtype(manifest, name: name)
             })
         // "selectionEvidence": a condition the study runs rests on a sweep
-        // recommendation the answer rules hold back. Before the validation
+        // recommendation the answer rules hold back, or one another recipe
+        // of its concept earned. Before the validation
         // gate, whose evidence the repair (a change to the conditions) would
         // otherwise make the researcher gather twice. Server twin:
         // `freeze_policy.evaluate`.
         table.append(
             FreezeGateEntry(gate: .selectionEvidence) { manifest in
-                HeldSweepConditions.freezeOutcome(manifest, name: name)
+                RecipeSinceSweep.freezeOutcome(manifest, name: name)
             })
         // Model-output surfaces: gated on the study kind that USES them. A
         // panel carrying these from a kind switch executes none of them, and

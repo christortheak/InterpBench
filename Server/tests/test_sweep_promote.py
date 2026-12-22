@@ -950,8 +950,12 @@ def _mirror_pinned_experiment(root, name, *, sidecar_hash_pin=None):
     # A faithful materialization of a MIRRORED pin stamps what the artifact
     # records — the PARENT's order-sensitive hash, qualified by the swap —
     # which is exactly what required_identity demands for a swapped pin.
+    # It names what it was copied from, by the pin's own two hashes.
+    pin = d["concepts"][0]["vectorArtifact"]
     _vector_artifact(root, stimulus_hash=PARENT_STIMULUS_HASH,
-                     method="pinnedArtifact")
+                     method="pinnedArtifact", extras={"pinnedFrom": {
+                         key: pin[key] for key in (
+                             "path", "sha256TensorHash", "sha256SidecarHash")}})
     es.add_condition(name, {
         "name": "fear-recommended",
         "slots": [{"concept": "fear", "layer": 3, "alpha": 0.4}],

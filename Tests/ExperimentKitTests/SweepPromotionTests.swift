@@ -675,6 +675,12 @@ extension ExperimentStoreTests {
             }
         }
         try ExperimentStore.save(manifest)
+        if withRecommendation, plantConditionRun {
+            // A sweep's snapshot is the whole study, recipe included.
+            try Self.plantLevelSnapshot(
+                in: ExperimentStore.runsDirectory.appending(component: provenance.sweepRun),
+                study: manifest)
+        }
         return provenance
     }
 
@@ -702,9 +708,16 @@ extension ExperimentStoreTests {
     }
 
     /// The manifest snapshot every sweep run writes at its start, as far as
-    /// promotion reads it: the level the sweep's cells ran at.
-    static func plantLevelSnapshot(in directory: URL, effort: String = "off") throws {
-        try JSONSerialization.data(withJSONObject: ["reasoningEffort": effort])
+    /// promotion reads it: the level the sweep's cells ran at, and, with
+    /// `study`, the recipe of each concept.
+    static func plantLevelSnapshot(
+        in directory: URL, effort: String = "off", study: ExperimentManifest? = nil
+    ) throws {
+        var snapshot = try study.flatMap {
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode($0)) as? [String: Any]
+        } ?? [:]
+        snapshot["reasoningEffort"] = effort
+        try JSONSerialization.data(withJSONObject: snapshot)
             .write(to: directory.appending(component: "experiment.json"))
     }
 
@@ -1399,13 +1412,26 @@ extension ExperimentStoreTests {
             polesSwappedFromSource: true,
             sourceStimulusSetHash: Self.parentStimulusHash)
         try ExperimentStore.save(manifest)
+        // The study was pinned before it was swept.
+        try Self.plantLevelSnapshot(
+            in: ExperimentStore.runsDirectory
+                .appending(component: "20260707T000000000-exp-\(name)-sweep"),
+            study: manifest)
         // The matched artifact: what a run materializes for a pinned concept.
         // A faithful materialization of a MIRRORED pin stamps what the
         // artifact records — the PARENT's order-sensitive hash, qualified by
         // the swap — which is what the identity demands for a swapped pin.
         _ = try plantVectorArtifact(
             in: root, stimulusHash: Self.parentStimulusHash,
-            method: "pinnedArtifact")
+            method: "pinnedArtifact",
+            // It names what it was copied from, by the pin's own two hashes.
+            extras: [
+                "pinnedFrom": [
+                    "path": "runs/\(pinnedRun)/fear",
+                    "sha256TensorHash": String(repeating: "a", count: 64),
+                    "sha256SidecarHash": sidecarHashPin ?? ExperimentStore.sha256Hex(raw),
+                ]
+            ])
     }
 
     @Test func promoteInheritsPoleProvenanceFromArtifactPin() throws {

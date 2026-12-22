@@ -435,6 +435,12 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         /// everywhere else. Server twin: `promote._require_established_answers`.
         public var scoredBeforeAnswerRules: Bool? = nil
         public var scoredBeforeAnswerRulesNote: String? = nil
+        /// When a person promoted, with an explicit cell, a concept whose
+        /// recipe changed after the sweep in `sweepRun`: the sentence naming
+        /// what changed. The certificate then carries none of that sweep's
+        /// `metrics` or `control`. Absent everywhere else. Server twin:
+        /// `recipe_since_sweep.CERTIFICATE_KEY`.
+        public var recipeChangedSinceSweep: String? = nil
         public var substrate: String
         public var appVersion: String
 
