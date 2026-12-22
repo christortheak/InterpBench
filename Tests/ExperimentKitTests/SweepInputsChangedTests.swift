@@ -136,6 +136,27 @@ import Testing
         }
     }
 
+    /// A sweep that lost its judge credential at a resume, completed from its
+    /// packets (eleventh review, B3): both the concept selected before the
+    /// pause and the one whose first cell was scored before it are promoted
+    /// here. Server twin: `test_a_sweep_resumed_without_its_judge_completes`.
+    @Test func aSweepCompletedAcrossALostCredentialIsPromoted() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("handedOver") { _, built in
+            for concept in ["fear", "calm"] {
+                let record = try AgentPromotion.promote(
+                    experimentName: "d", concept: concept, log: { _ in })
+                let promotion = try saved(record.url)
+                #expect(promotion["promotedBy"] == .string("criterion"))
+                #expect(promotion["sweepRun"] == .string(built.sweepRun))
+                guard case .object(let metrics)? = promotion["metrics"] else {
+                    Issue.record("no metrics for \(concept)")
+                    continue
+                }
+                #expect(metrics["judgeScore"] == .integer(1) || metrics["judgeScore"] == .number(1))
+            }
+        }
+    }
+
     @Test func filesThatWereNotRecordedAreSaidOnTheAgent() async throws {
         try await RecipeSinceSweepCrossEngineTests().withWorkspace("inputsNotRecorded") {
             root, built in

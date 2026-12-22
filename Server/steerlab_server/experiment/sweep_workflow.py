@@ -7,7 +7,7 @@ import csv
 import json
 import os
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace as dataclass_replace
 from typing import Callable
 from ..steering import vector_math as vm
 from . import lifecycle_gates, paths
@@ -34,9 +34,14 @@ from . import study_admission
 from . import truncation_gate
 from . import sweep_baseline
 from . import sweep_evidence
+from . import sweep_handover
 from . import sweep_inputs
 from . import sweep_judging
 from . import vector_materialization
+
+#: What a sweep's recommendation says while its packets wait for judgment.
+AWAITING = ("awaiting judgment — blinded packets emitted; judge them on "
+            "the Mac, then complete-judgment computes the selection")
 
 
 def sweep(name: str, root: str | None = None, dtype: str = "auto",
@@ -476,6 +481,14 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         if inputs.record_now:
             _append_progress({"kind": sweep_inputs.RECORD_KEY, **live_inputs})
 
+    def _keep_panel() -> None:
+        """Journal who judged the rows this attempt scored, when it parks or
+        is cancelled: a resume without a judge credential then counts them
+        (``sweep_handover``)."""
+        if judged and not deferred_judging and len(rows) > len(resumed_rows):
+            _append_progress(sweep_handover.panel_entry(
+                objective, len(resumed_rows), len(rows)))
+
     def _checkpoint_if_requested(where: str) -> None:
         """Exit-85 checkpoint between units of work (deferred-judging sweeps
         excluded: their packets live in memory until the end, so parking
@@ -487,6 +500,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         from . import resume as resume_mod
         completed = len(rows)
         _keep_reference()
+        _keep_panel()
         resume_mod.write_state(
             run_directory, run_id=os.path.basename(run_directory),
             verb="sweep", completed_records=completed, reason="signal")
@@ -609,6 +623,9 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     deferred_map: dict[str, dict] = {}
     deferred_selection: dict = {}
     cancelled = False
+    if deferred_judging:
+        # Only the no-answer rules score here; a judge is never asked.
+        judge_panel = [(str(j.get("name")), None, None) for j in objective.judges]
     # (baseline texts, baseline battery accuracy) — generated once, shared
     # by every concept (see the baseline comment inside the loop).
     shared_baseline: tuple[list[str], float] | None = None
@@ -619,6 +636,15 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         shared_baseline = (recorded_texts, reference.battery_accuracy)
 
     finished_earlier = frozenset(recommendations)
+    # Resumed without the judge credential the earlier attempt had: which of
+    # its scores count as they are, and the replies the rest are judged from
+    # again (``sweep_handover``).
+    carried = (sweep_handover.carried_cells(run_directory, resumed_rows, objective)
+               if deferred_judging else set())
+    generations = (sweep_evidence.load_dev_generations(run_directory)
+                   if judged and resumed_rows else {})
+    reading_facts = (sweep_evidence.retained_reading_facts(run_directory)
+                     if generations and answers is not None else None)
 
     def _regenerated_mark(concept):
         return sweep_baseline.regenerated_mark(
@@ -747,6 +773,51 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         # (layer, alpha) (``sweep_judging.emit_judging_packets``).
         cell_unjudged: dict = {}
         control_unjudged: dict = {}
+        # This concept's cells judged before the pause whose scores count,
+        # and those that can be neither counted nor judged again.
+        kept: list[sel.SweepCell] = []
+        unjudgeable: list[tuple] = []
+
+        def _emit_control(layer, alpha) -> None:
+            """Generate one cell's matched-norm control and emit its packets."""
+            control_injections = condition_execution.condition_injections(
+                Condition(name=f"{concept_name}-recommended",
+                          slots=[Slot(concept=concept_name, layer=layer, alpha=alpha)],
+                          band_width=1, alpha_in_norm_units=True,
+                          control_type="randomMatchedNorm"), bundles)
+            control_texts = _dev_texts(
+                control_injections, f"control L{layer} α{alpha:g}",
+                record=("control", concept_name, layer, alpha))
+            counts = sweep_judging.emit_judging_packets(
+                deferred_packets, deferred_map, concept_name, "control", layer,
+                alpha, dev.texts, answer_texts(control_texts),
+                answer_texts(baseline_texts), judge_rubric_hash,
+                answered=answer_pairs(control_texts, baseline_texts))
+            if counts is not None:
+                control_unjudged[(layer, alpha)] = counts
+
+        def _emit_cell(layer, alpha, texts) -> None:
+            """One cell's packets and, with a margin, its control's."""
+            counts = sweep_judging.emit_judging_packets(
+                deferred_packets, deferred_map, concept_name, "cell", layer,
+                alpha, dev.texts, answer_texts(texts),
+                answer_texts(baseline_texts), judge_rubric_hash,
+                answered=answer_pairs(texts, baseline_texts))
+            # Only a sweep whose generations reason counts pairs; a sweep
+            # that does not keeps its context's exact bytes.
+            if counts is not None:
+                cell_unjudged[(layer, alpha)] = counts
+            if (criterion.matched_norm_random_margin is not None
+                    and not baseline.unanswered and not unjudgeable):
+                # (A baseline that wrote no answer leaves nothing to judge a
+                # control against: none is generated.)
+                # The control belongs to the WINNER — unknown until the Mac
+                # judges — so a deferred sweep with a margin generates the
+                # control for EVERY cell now, while the GPU is still
+                # allocated (bounded, known cost); completion consumes only
+                # the winning cell's.
+                _emit_control(layer, alpha)
+
         for layer in layers:
             if cancellation.observe_cancel(should_cancel, _log,
                                f"concept={concept_name} layer={layer}"):
@@ -766,10 +837,40 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                 if done is not None:
                     # Completed before the checkpoint: rebuild the selection
                     # cell from the durable row — no regeneration.
+                    resumed_metric = (_resumed_objective(done) if extra_metric
+                                      else float(done["markerDensity"]))
+                    if judged and not baseline.unanswered and (
+                            (concept_name, int(layer), float(alpha)) not in carried
+                            if deferred_judging else
+                            resumed_metric is None
+                            and done.get(JUDGE_SCORED_PAIRS_KEY) != 0):
+                        # No score that counts here: another panel's, one with
+                        # no record of its panel, or none (an attempt that
+                        # emits packets scores nothing). Judged from the
+                        # replies the cell was measured on.
+                        resumed_metric = None
+                        again = sweep_handover.retained_texts(
+                            generations, done, len(dev.texts), reading_facts)
+                        try:
+                            if again is None:
+                                unjudgeable.append((layer, alpha))
+                            elif deferred_judging:
+                                _emit_cell(layer, alpha, again)
+                            else:
+                                resumed_metric = done["objective"] = _cell_objective(
+                                    concept_name,
+                                    f"sweep:{concept_name}:L{layer}:a{alpha:g}",
+                                    None, None, again, baseline_texts)
+                        except cancellation.TaskCancelled:
+                            cancelled = True
+                            break
+                        _log(f"resume: {concept_name} L{layer} α{alpha:g} "
+                             + ("can be neither counted nor judged again"
+                                if again is None else
+                                "is judged from its retained replies"))
                     cells.append(sel.SweepCell(
                         layer=layer, alpha=alpha,
-                        metric=(_resumed_objective(done) if extra_metric
-                                else float(done["markerDensity"])),
+                        metric=resumed_metric,
                         distinct2=float(done["distinct2"]),
                         battery_accuracy=float(done["batteryAccuracy"]),
                         # A journal row from before the words column leaves
@@ -779,6 +880,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                                if done.get("words") not in (None, "")
                                else None),
                         **resumed_answer_counts(done)))
+                    if deferred_judging and resumed_metric is not None:
+                        kept.append(cells[-1])
                     continue
                 _checkpoint_if_requested(
                     f"concept={concept_name} L{layer} α{alpha:g}")
@@ -841,49 +944,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                          f"{new_cell.generations} development generations "
                          "wrote no answer; it stays eligible")
                 if deferred_judging:
-                    unjudged = sweep_judging.emit_judging_packets(
-                        deferred_packets, deferred_map, concept_name, "cell",
-                        layer, alpha, dev.texts, answer_texts(texts),
-                        answer_texts(baseline_texts), judge_rubric_hash,
-                        answered=answer_pairs(texts, baseline_texts))
-                    # Only a sweep whose generations reason counts pairs; a
-                    # sweep that does not keeps its context's exact bytes.
-                    if unjudged is not None:
-                        cell_unjudged[(layer, alpha)] = unjudged
-                    if (criterion.matched_norm_random_margin is not None
-                            and not baseline.unanswered):
-                        # (A baseline that wrote no answer leaves nothing
-                        # to judge a control against: none is generated.)
-                        # The control belongs to the WINNER — unknown until
-                        # the Mac judges — so a deferred sweep with a margin
-                        # generates the control for EVERY cell now, while
-                        # the GPU is still allocated (bounded, known cost);
-                        # completion consumes only the winning cell's.
-                        control_condition = Condition(
-                            name=f"{concept_name}-recommended",
-                            slots=[Slot(concept=concept_name, layer=layer,
-                                        alpha=alpha)],
-                            band_width=1, alpha_in_norm_units=True,
-                            control_type="randomMatchedNorm")
-                        control_injections = condition_execution.condition_injections(
-                            control_condition, bundles)
-                        try:
-                            control_texts = _dev_texts(
-                                control_injections,
-                                f"control L{layer} α{alpha:g}",
-                                record=("control", concept_name, layer,
-                                        alpha))
-                        except cancellation.TaskCancelled:
-                            cancelled = True
-                            break
-                        control_counts = sweep_judging.emit_judging_packets(
-                            deferred_packets, deferred_map, concept_name,
-                            "control", layer, alpha, dev.texts,
-                            answer_texts(control_texts),
-                            answer_texts(baseline_texts), judge_rubric_hash,
-                            answered=answer_pairs(control_texts, baseline_texts))
-                        if control_counts is not None:
-                            control_unjudged[(layer, alpha)] = control_counts
+                    try:
+                        _emit_cell(layer, alpha, texts)
+                    except cancellation.TaskCancelled:
+                        cancelled = True
+                        break
                 _log(f"{concept_name} L{layer} α{alpha:g}: density {density:.4g}, "
                      f"distinct2 {distinct:.4g}"
                      + ("" if ratio is None else f" ({ratio:.4g}× baseline)")
@@ -912,17 +977,51 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             # concept, and it selects nothing, saying why.
             recommendations[concept_name] = sel.unanswered_baseline_reason(baseline)
             continue
-        settled = (sweep_judging.settled_without_judge(
-                       cells, cell_unjudged, baseline, criterion)
-                   if deferred_judging and len(deferred_packets) == packets_before
-                   and cell_unjudged else None)
-        if settled is not None:
-            # No pair of this concept needed a judge: it is final here, and
-            # never sends anyone to complete a judging job that does not exist.
-            recommendations[concept_name] = settled
-            _log(f"{concept_name}: {settled}")
+        if unjudgeable:
+            # Judging the rest could not complete it: withdraw this concept's
+            # packets before anyone is asked to answer them.
+            for packet in deferred_packets[packets_before:]:
+                deferred_map.pop(packet["packetID"], None)
+            del deferred_packets[packets_before:]
+            reason = sweep_handover.unjudgeable_reason(unjudgeable)
+            recommendations[concept_name] = reason
+            _log(f"⚠︎ {concept_name}: {reason}")
             continue
-        if deferred_judging:
+        if deferred_judging and resumed_cells and not kept and reference is not None:
+            # Every earlier cell is judged again, against the baseline used here.
+            reference.unrecorded.pop(concept_name, None)
+            if concept_name in reference.scored_before:
+                reference.scored_before[concept_name] = 0
+        awaits = len(deferred_packets) > packets_before
+        if deferred_judging and not awaits and not kept and cell_unjudged:
+            settled = sweep_judging.settled_without_judge(
+                cells, cell_unjudged, baseline, criterion)
+            if settled is not None:
+                # No pair of this concept needed a judge: it is final here, and
+                # never sends anyone to complete a judging job that does not
+                # exist.
+                recommendations[concept_name] = settled
+                _log(f"{concept_name}: {settled}")
+                continue
+        if deferred_judging and kept:
+            if not awaits:
+                # Every other cell was settled by the no-answer rules.
+                cells = [c if c in kept else dataclass_replace(
+                    c, metric=sweep_judging.settled_score(
+                        cell_unjudged.get((c.layer, c.alpha)))) for c in cells]
+            # Among the counted cells only their best can win the grid, so
+            # only its control may be needed.
+            candidate = sel.select_cell(kept if awaits else cells, baseline, criterion)
+            if candidate is not None and criterion.matched_norm_random_margin is not None:
+                try:
+                    _emit_control(candidate.layer, candidate.alpha)
+                except cancellation.TaskCancelled:
+                    cancelled = True
+                    break
+                awaits = len(deferred_packets) > packets_before
+        # With nothing left to judge, a concept whose cells were judged before
+        # the pause is selected here, as the attempt that scored them would.
+        if deferred_judging and (awaits or not kept):
             deferred_selection[concept_name] = {
                 "baseline": {"markerDensity": baseline_density,
                              "distinct2": baseline_distinct,
@@ -934,16 +1033,16 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                            "words": c.words,
                            "batteryAccuracy": c.battery_accuracy,
                            **cell_count_fields(c),
-                           **unjudged_fields(cell_unjudged.get((c.layer, c.alpha)))}
+                           **unjudged_fields(cell_unjudged.get((c.layer, c.alpha))),
+                           **(sweep_handover.carried_entry(c.metric, objective)
+                              if c in kept else {})}
                           for c in cells],
             }
             if control_unjudged:
                 deferred_selection[concept_name]["controls"] = [
                     {"layer": layer_, "alpha": alpha_, **unjudged_fields(counts)}
                     for (layer_, alpha_), counts in control_unjudged.items()]
-            recommendations[concept_name] = (
-                "awaiting judgment — blinded packets emitted; judge them on "
-                "the Mac, then complete-judgment computes the selection")
+            recommendations[concept_name] = AWAITING
             continue
 
         best = sel.select_cell(cells, baseline, criterion)
@@ -955,7 +1054,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             # failure sends the researcher to loosen a tolerance that was
             # never binding.
             recommendations[concept_name] = sel.no_selection_reason(
-                cells, baseline, criterion)
+                cells, baseline, criterion) + (
+                    " — nothing was left for a judge: every cell was judged before the "
+                    "sweep was resumed or settled by the no-answer rules, so no judging "
+                    "packet was emitted and nothing awaits judgment"
+                    if deferred_judging else "")
             continue
 
         control_info = None
@@ -1154,19 +1257,27 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             recommendations[concept_name] = said
             _log(f"{concept_name}: {said}")
         deferred_packets.clear()
+    # What each awaiting concept's recommendation must carry once it is judged.
+    awaiting_blocks: dict = {
+        c: sel.scored_before_rules_evidence(scored_before_rules)
+        for c in deferred_selection} if deferred_packets else {}
     inputs_note = sweep_inputs.not_recorded_note(inputs)
     if inputs_note is not None:
         for concept_name, block in recommendations.items():
             recommendations[concept_name] = sweep_inputs.with_note(block, inputs_note)
+        for concept_name, block in awaiting_blocks.items():
+            awaiting_blocks[concept_name] = sweep_inputs.with_note(block, inputs_note)
     sweep_inputs.stamp_notes(run_directory, inputs_changed, inputs_note)
     # A continuation's drift record reaches every recommendation (a selection
     # block and a reason string alike), so a reader of the recommendation
     # sees what the cells actually ran under.
-    _stamp_recommendations(recommendations,
-                           _read_notes(run_directory).get(GENERATION_DRIFT_KEY))
-    for concept_name, mark in regenerated.items():
-        recommendations[concept_name] = sweep_baseline.with_mark(
-            recommendations[concept_name], mark)
+    for stamped in (recommendations, awaiting_blocks):
+        _stamp_recommendations(stamped,
+                               _read_notes(run_directory).get(GENERATION_DRIFT_KEY))
+        for concept_name, mark in regenerated.items():
+            if concept_name in stamped:
+                stamped[concept_name] = sweep_baseline.with_mark(
+                    stamped[concept_name], mark)
     sweep_baseline.stamp_notes(run_directory, regenerated)
     csv_path = os.path.join(run_directory, "sweep.csv")
     with open(csv_path, "w", newline="", encoding="utf-8") as handle:
@@ -1192,6 +1303,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         # plain partial to rerun fresh.
         if not deferred_judging:
             _keep_reference()
+            _keep_panel()
             resume_mod.write_state(
                 run_directory, run_id=os.path.basename(run_directory),
                 verb="sweep", completed_records=len(rows), reason="cancel")
@@ -1203,10 +1315,16 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # before the completion marker.
     write_answers_summary(run_directory, rows)
     if deferred_judging and deferred_packets:
+        for concept_name, block in awaiting_blocks.items():
+            if block or recommendations[concept_name] != AWAITING:
+                deferred_selection[concept_name][sweep_handover.MARKS_KEY] = {
+                    "block": block,
+                    "reason": recommendations[concept_name][len(AWAITING):]}
         sweep_judging.write_deferred_judging(
             run_directory, name, manifest, criterion, objective,
             deferred_packets, deferred_map, deferred_selection, dev.hash,
-            judge_rubric, judge_rubric_hash, _log)
+            judge_rubric, judge_rubric_hash, _log,
+            finished={c: b for c, b in recommendations.items() if isinstance(b, dict)})
     # Clear the resume pointer BEFORE projection: projection mutates the
     # manifest, so a crash after it would leave a "resumable" directory the
     # epoch guard must refuse — cleared first, that crash reads as an honest
@@ -1219,7 +1337,14 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # resume epoch guard refused its checkpoint. Resumed concepts
     # (journal-recovered blocks) project here too, over this run's own
     # earlier projection where there is one, so re-projection is idempotent.
-    if manifest.status == "draft":
+    finished = [c for c, b in recommendations.items() if isinstance(b, dict)]
+    if manifest.status == "draft" and deferred_packets and finished:
+        # The packets are bound to the study as it is now, so nothing is
+        # written into it until they are judged: completion writes these too.
+        _log("selected without further judging: " + ", ".join(finished)
+             + "; written into the draft when the awaiting packets are judged "
+               "and the sweep is completed")
+    elif manifest.status == "draft":
         from . import held_sweep_conditions as held_mod
         winners = [
             (rec_concept, block) for rec_concept, block in recommendations.items()

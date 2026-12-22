@@ -99,6 +99,13 @@ def no_answer_pair_score(cell_answered: bool, baseline_answered: bool):
     return None
 
 
+def settled_score(counts: dict | None) -> float | None:
+    """A cell's score when no pair of it needed a judge
+    (:func:`no_answer_pair_score`): 0.0 when a steered side wrote no answer,
+    None when every pair was left out."""
+    return 0.0 if int((counts or {}).get("steeredNoAnswer") or 0) else None
+
+
 def settled_without_judge(cells, cell_unjudged: dict, baseline, criterion) -> str | None:
     """A deferred reasoning sweep's concept for which no pair needed a judge
     (no packet was emitted for it), settled here by the no-answer rules
@@ -112,9 +119,8 @@ def settled_without_judge(cells, cell_unjudged: dict, baseline, criterion) -> st
     from . import sweep_selection as sel
     scored = []
     for cell in cells:
-        counts = cell_unjudged.get((cell.layer, cell.alpha)) or {}
-        steered_no_answer = int(counts.get("steeredNoAnswer") or 0)
-        scored.append(replace(cell, metric=0.0 if steered_no_answer else None))
+        scored.append(replace(cell, metric=settled_score(
+            cell_unjudged.get((cell.layer, cell.alpha)))))
     if sel.select_cell(scored, baseline, criterion) is not None:
         return None
     return (sel.no_selection_reason(scored, baseline, criterion)
@@ -368,11 +374,15 @@ def emit_judging_packets(packets, packet_map, concept, kind, layer, alpha,
 
 def write_deferred_judging(run_directory, name, manifest, criterion,
                             objective, packets, packet_map, selection_ctx,
-                            dev_hash, rubric_text, rubric_hash, _log) -> None:
+                            dev_hash, rubric_text, rubric_hash, _log,
+                            finished: dict | None = None) -> None:
     """The awaiting-judgment artifact set, written into the (still-being-
     created) sweep run directory: judge-visible packets (hash-pinned),
     the identity/orientation map, the selection context the completion verb
-    replays, and a manifest binding it all to the experiment EPOCH."""
+    replays, and a manifest binding it all to the experiment EPOCH.
+    ``finished`` is the selection block of each concept that needed no
+    further judging (``sweep_handover.FINISHED_KEY``)."""
+    from . import sweep_handover
     def _sha256_of(path: str) -> str:
         with open(path, "rb") as handle:
             return hashlib.sha256(handle.read()).hexdigest()
@@ -390,7 +400,9 @@ def write_deferred_judging(run_directory, name, manifest, criterion,
         json.dump({"criterion": criterion.to_dict(objective),
                    "devPromptsHash": dev_hash,
                    "manifestStatus": manifest.status,
-                   "concepts": selection_ctx}, handle, indent=2,
+                   "concepts": selection_ctx,
+                   **({sweep_handover.FINISHED_KEY: finished} if finished else {})},
+                  handle, indent=2,
                   sort_keys=True)
     # EVERY interpretation artifact is pinned, not just the packets
     # (engineer review 2026-07-18): the map decides orientation and cell

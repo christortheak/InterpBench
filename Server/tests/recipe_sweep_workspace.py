@@ -21,7 +21,10 @@ generated again at a resume; ``unrecorded``: the same with the mark's other
 shape (:data:`UNRECORDED`). ``inputsChanged``: study ``s``'s sweep is parked
 after its first strength, its battery file is edited, and it is resumed;
 ``inputsNotRecorded``: the same with no edit, and the checkpoint as an earlier
-build left it, with no record of its files.
+build left it, with no record of its files. ``handedOver``: study ``d``'s
+judged sweep of ``fear`` and ``calm`` is parked after ``fear`` is selected and
+one cell of ``calm`` is scored, resumed with no judge credential, and completed
+from its packets.
 """
 from __future__ import annotations
 
@@ -280,6 +283,12 @@ def build(root, case, monkeypatch) -> dict:
             root, "s", monkeypatch,
             forget_inputs if case == "inputsNotRecorded"
             else lambda run: edit_battery(root)), "other": ""}
+    if case == "handedOver":
+        import test_a_sweep_resumed_without_its_judge_completes as handover
+        handover._study(root, monkeypatch, concepts=("fear", "calm"))
+        run, _ = handover._handed_over(root, monkeypatch, 10, baseline=handover.YES)
+        handover._complete(root, run)
+        return {"sweepRun": os.path.basename(run), "other": ""}
     if case == "extract":
         return {"sweepRun": extract(root, "s"), "other": ""}
     if case == "again":

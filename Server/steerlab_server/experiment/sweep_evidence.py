@@ -328,6 +328,7 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
 
 def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
     """:func:`complete_sweep_judgment`, holding the sweep's claim."""
+    from . import sweep_handover
     from . import sweep_selection as sel
     manifest = manifest_module.Manifest.load(name, root)
     study_admission.verify_or_warn(manifest, root)
@@ -541,6 +542,7 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
             battery_accuracy=float(base_info["batteryAccuracy"]),
             **_context_counts(base_info))
         cells: list[sel.SweepCell] = []
+        carried: list[dict] = []
         for c in cinfo["cells"]:
             scores = list(buckets.get(
                 (concept_name, "cell", int(c["layer"]), float(c["alpha"]))) or [])
@@ -549,13 +551,19 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
             # inline path scores it (``sweep_judging.no_answer_pair_score``).
             scores += [0.0] * (int(c.get("pairsSteeredNoAnswer") or 0)
                                * len(judge_names))
-            if not scores:
+            # A cell judged inline before the sweep was resumed without its
+            # judge credential has no packet; its recorded score counts.
+            inline_score = sweep_handover.carried_score(c, concept_name, jm)
+            if inline_score is not None:
+                carried.append({"layer": int(c["layer"]), "alpha": float(c["alpha"])})
+            elif not scores:
                 raise ValueError(
                     f"no judgments for cell {concept_name} L{c['layer']} "
                     f"α{c['alpha']:g}")
             cells.append(sel.SweepCell(
                 layer=int(c["layer"]), alpha=float(c["alpha"]),
-                metric=sum(scores) / len(scores),
+                metric=(inline_score if inline_score is not None
+                        else sum(scores) / len(scores)),
                 distinct2=float(c["distinct2"]),
                 battery_accuracy=float(c["batteryAccuracy"]),
                 # A deferred context written before the words field leaves
@@ -566,6 +574,7 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
                 # A reasoning sweep's answered counts; absent on a sweep that
                 # does not reason, and on a context written before them.
                 **_context_counts(c)))
+        marks = cinfo.get(sweep_handover.MARKS_KEY) or {}
         best = sel.select_cell(cells, baseline, criterion)
         if best is None:
             # Say WHICH gate refused. "Capability/coherence" is one of two
@@ -575,7 +584,7 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
             # failure sends the researcher to loosen a tolerance that was
             # never binding.
             recommendations[concept_name] = sel.no_selection_reason(
-                cells, baseline, criterion)
+                cells, baseline, criterion) + str(marks.get("reason") or "")
             # Phase A only validates and derives the result. The inline
             # sweep's progress writer is not in scope here, and its source
             # run is immutable. Phase B persists this refusal alongside
@@ -604,7 +613,7 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
                                       criterion.matched_norm_random_margin):
                 message = sel.control_failure_message(
                     best.metric, control_metric,
-                    criterion.matched_norm_random_margin)
+                    criterion.matched_norm_random_margin) + str(marks.get("reason") or "")
                 recommendations[concept_name] = message
                 _log(f"{concept_name}: {message}")
                 continue
@@ -632,7 +641,13 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
         selection_block.update(sel.answer_evidence(best, cells, baseline))
         if control_info is not None:
             selection_block["control"] = control_info
+        if carried:
+            selection_block[sweep_handover.CARRIED_CELLS_KEY] = carried
+        selection_block.update(marks.get("block") or {})
         recommendations[concept_name] = selection_block
+    # Concepts that needed no judging here, kept out of the draft until now
+    # so the packets stayed bound to one study.
+    finished = ctx.get(sweep_handover.FINISHED_KEY) or {}
 
     # PHASE B — writes, completion marker LAST: the awaiting-run scanner
     # keys on judgment-source.json, so it must exist only once everything
@@ -644,6 +659,7 @@ def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
     for block in recommendations.values():
         if isinstance(block, dict):
             block["judgmentRun"] = judgment_run
+    recommendations.update(finished)
     run_artifacts.write_config_snapshot(manifest, run_directory, "sweep-judgment")
     with open(os.path.join(run_directory, "judgments.jsonl"), "w",
               encoding="utf-8") as handle:
