@@ -6,10 +6,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shlex
+from datetime import datetime
 from . import paths
+from . import completion_claims
 from . import condition_execution
 from . import evaluation_evidence
 from . import judgment_evidence
+from . import lifecycle_gates
 from . import manifest as manifest_module
 from . import rubric_inputs
 from . import run_artifacts
@@ -212,6 +216,78 @@ def _context_counts(info: dict) -> dict:
             "generations": int(info["devGenerations"])}
 
 
+class SweepCompletionConflict(lifecycle_gates.LifecycleValueError):
+    """This completion cannot be accepted because of another one of the same
+    sweep: a different judgment already stands, or one is still at work."""
+
+
+def _completion_command(name: str, sweep_run: str, judgments: str) -> str:
+    return (f"steerlab-server experiment complete-sweep-judgment {name} "
+            f"--awaiting-run {sweep_run} --judgments {judgments}")
+
+
+def _accepted_at(run_directory: str) -> str:
+    """When an accepted judgment was made: the time its folder is named for
+    (a copy keeps it), else when its marker was written."""
+    stamp = os.path.basename(run_directory).split("-", 1)[0]
+    try:
+        made = datetime.strptime(stamp[:15], "%Y%m%dT%H%M%S")
+        return made.strftime("%Y-%m-%d %H:%M:%S UTC")
+    except ValueError:
+        return completion_claims.utc(os.path.getmtime(
+            os.path.join(run_directory, "judgment-source.json")))
+
+
+def _require_accepted_answers(name, sweep_run, run_directory, judgments, _log) -> None:
+    """A sweep has one accepted judgment. ``judgments`` may repeat it: every
+    winner given is the one it records. Any other answer is refused, never
+    dropped behind a success."""
+    accepted = {}
+    with open(os.path.join(run_directory, "judgments.jsonl"), encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                row = json.loads(line)
+                accepted[(row.get("packetID"), row.get("judge"))] = row
+    different, reworded = 0, False
+    for row in judgments:
+        row = row if isinstance(row, dict) else {}
+        stands = accepted.get((str(row.get("packetID") or ""), str(row.get("judge") or "")))
+        if stands is None or stands.get("winner") != row.get("winner"):
+            different += 1
+        elif any(row.get(key) is not None and row[key] != stands.get(key)
+                 for key in ("confidence", "judgment")):
+            reworded = True
+    if not different:
+        if reworded:
+            _log("the winners are the accepted judgment's; the confidence or reasons "
+                 "given with them differ, and were not recorded")
+        return
+    judged = os.path.basename(run_directory)
+    file = shlex.quote(os.path.join(run_directory, "judgments.jsonl"))
+    raise SweepCompletionConflict(
+        f"sweep run '{sweep_run}' already has an accepted judgment, run '{judged}', "
+        f"made {_accepted_at(run_directory)}, and {different} of the {len(judgments)} "
+        "answers given here differ from it. A sweep has one accepted judgment: that one "
+        "stands, and nothing was written from these answers",
+        repair=f"Read the accepted result in {judged}/recommendations.json. If the draft "
+               "does not hold it yet, write it by completing with the accepted answers: "
+               f"{_completion_command(name, sweep_run, file)}. To judge again, sweep "
+               f"again and judge the new run: steerlab-server experiment sweep {name}")
+
+
+def _completion_in_progress(name, sweep_run, held) -> SweepCompletionConflict:
+    until = completion_claims.utc(held.since + completion_claims.STALE_SECONDS)
+    return SweepCompletionConflict(
+        f"another completion of sweep run '{sweep_run}' ({held.who()}, begun "
+        f"{completion_claims.utc(held.since)}) had not finished after "
+        f"{completion_claims.WAIT_SECONDS:g} seconds. Nothing was written from the "
+        "answers given here",
+        repair="Run the same command again when it has finished: "
+               f"{_completion_command(name, sweep_run, '<reviewed-file>')}. If it was "
+               f"stopped, there is nothing to clean up: its claim no longer counts after "
+               f"{until}")
+
+
 def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
                             root: str | None = None, log=None) -> str:
     """Phase 2 of a two-phase (deferred, Claude-judged) sweep: verify the
@@ -224,16 +300,36 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
     controller. Refusals are exhaustive because judgments arrive from
     outside the run's own process: unknown packets, unpinned judges,
     duplicate or missing (packet × judge) pairs, packet-file drift, and
-    manifest-epoch drift each name themselves."""
-    from . import experiment_store, sweep_selection as sel
+    manifest-epoch drift each name themselves.
+
+    One completion of a sweep runs at a time, across processes
+    (``completion_claims``), from the look for an earlier accepted judgment
+    to the draft write. One that waited finds what the other accepted."""
     _log = log or print
     if not sweep_run or "/" in sweep_run or os.sep in sweep_run \
             or sweep_run in (".", ".."):
         raise ValueError(f"bad sweep run name {sweep_run!r}")
+    manifest_module.Manifest.load(name, root)  # a study that is not here claims nothing
+    try:
+        with completion_claims.hold(
+                root or paths.project_root(), sweep_run,
+                waiting=lambda held: _log(
+                    f"another completion of sweep run '{sweep_run}' is in progress "
+                    f"({held.who()}); waiting up to "
+                    f"{completion_claims.WAIT_SECONDS:g} seconds for it")) as claim:
+            return _complete_claimed(name, sweep_run, judgments, root, _log, claim)
+    except completion_claims.StillHeld as held:
+        raise _completion_in_progress(name, sweep_run, held) from None
+
+
+def _complete_claimed(name, sweep_run, judgments, root, _log, claim) -> str:
+    """:func:`complete_sweep_judgment`, holding the sweep's claim."""
+    from . import sweep_selection as sel
     manifest = manifest_module.Manifest.load(name, root)
     study_admission.verify_or_warn(manifest, root)
     # IDEMPOTENT: if this sweep's judgment run already exists, the judging
-    # is done — re-running completion only heals the manifest PROJECTION
+    # is done — re-running completion with its answers only heals the
+    # manifest PROJECTION
     # (recovery from a crash between the marker and the appends). The epoch
     # gate below is deliberately skipped here: the appends themselves
     # change the manifest hash, and the epoch was proven before the first
@@ -241,6 +337,7 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
     existing = judgment_evidence.find_judgment_run(name, sweep_run, root)
     if existing is not None:
         run_directory, _marker = existing
+        _require_accepted_answers(name, sweep_run, run_directory, judgments, _log)
         _project_judgment_conditions(name, manifest, run_directory,
                                      sweep_run, root, _log)
         _log(f"sweep judgment already completed → {run_directory} "
@@ -597,6 +694,18 @@ def complete_sweep_judgment(name: str, sweep_run: str, judgments: list,
     tmp_marker = marker_path + ".tmp"
     with open(tmp_marker, "w", encoding="utf-8") as handle:
         json.dump(marker, handle, indent=2, sort_keys=True)
+    if not claim.held():
+        # Stopped for so long that another completion took over: this folder
+        # stays without its marker, which no reader takes for a judgment.
+        os.remove(tmp_marker)
+        raise SweepCompletionConflict(
+            f"this completion of sweep run '{sweep_run}' was stopped for more than "
+            f"{completion_claims.STALE_SECONDS / 60:g} minutes, and another one took "
+            f"over. Nothing was accepted from it: its folder '{judgment_run}' has no "
+            "judgment-source.json, so it is not read as a judgment",
+            repair="Run the same command again; it finds what the other completion "
+                   "accepted: "
+                   + _completion_command(name, sweep_run, "<reviewed-file>"))
     os.replace(tmp_marker, marker_path)  # atomic: canonical or absent
     _project_judgment_conditions(name, manifest, run_directory, sweep_run,
                                  root, _log)

@@ -14,7 +14,7 @@ def refusal(exc, *, repair):
 
 
 def complete_judgment(name, rest, *, root, sweep, load_judgments):
-    from . import tasks, judgment_evidence, experiment_store, sweep_evidence
+    from . import tasks, judgment_evidence, experiment_store, run_status, sweep_evidence
     flags = ('--awaiting-run', '--judgments')
     verb = 'complete-sweep-judgment' if sweep else 'complete-judgment'
     repair = f'steerlab-server experiment {verb} {name} --awaiting-run <issued-run> --judgments <reviewed-file> --json'
@@ -48,10 +48,14 @@ def complete_judgment(name, rest, *, root, sweep, load_judgments):
     except (ValueError, RuntimeError, OSError) as exc:
         return refusal(exc, repair='Inspect the original awaiting packets, study epoch and full declared judge coverage; repair the named refusal before explicit completion. ' + repair)
     print(output)
+    # Reused, too, when another process completed the sweep while this one
+    # waited: the folder is then not one this command made.
+    reused = existing is not None or (
+        sweep and run_status.current_run_directory.get() != output)
     notes = (sweep_evidence.judgment_draft_notes(name, output, awaiting, root)
              if sweep else [])
-    return CLIResult(message='Deferred judgment completion verified.', changed=existing is None or before != after,
-        payload={'runDirectory': output, 'awaitingRun': awaiting, 'reused': existing is not None,
+    return CLIResult(message='Deferred judgment completion verified.', changed=not reused or before != after,
+        payload={'runDirectory': output, 'awaitingRun': awaiting, 'reused': reused,
                  'kind': 'sweep' if sweep else 'evaluate',
                  **({'draftNotes': notes} if notes else {})})
 
