@@ -278,6 +278,14 @@ class SteeredModel:
     # choice below — kernels differ at float level, so a run's numbers should
     # be attributable to the kernel that actually produced them.
     attn_implementation: str | None = None
+    # The immutable snapshot this load read, where ``revision`` is what was
+    # ASKED for and may be a branch: the 40-character commit Transformers
+    # resolved the model's files to, and the tokenizer's. None = not known.
+    # Never a substitute for ``revision``, which feeds recipe identities and
+    # the study's own pin; the two are recorded beside each other
+    # (``vector_store.stamp_loaded_snapshot``).
+    resolved_revision: str | None = None
+    resolved_tokenizer_revision: str | None = None
 
     @property
     def device(self) -> torch.device:
@@ -472,6 +480,23 @@ def _resolve_staging_commit(src_repo: str,
     if os.path.isdir(os.path.join(src_repo, "snapshots", commit)):
         return commit, ref_name
     return None
+
+
+def _named_commit(model_id: str, revision: str | None,
+                  hub: str | None = None) -> str | None:
+    """The commit ``revision`` names in the cache ``hub`` at this moment, or
+    None when the cache does not say."""
+    found = _resolve_staging_commit(
+        os.path.join(hub or hf_hub_dir(), "models--" + model_id.replace("/", "--")),
+        revision)
+    return full_commit(found[0]) if found is not None else None
+
+
+def full_commit(value) -> str | None:
+    """``value`` when it is a whole commit, else None: a branch, a tag, or a
+    shortened commit is a name for one."""
+    return value if isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) \
+        else None
 
 
 def snapshot_size_bytes(model_id: str, revision: str | None = None) -> int | None:
@@ -1260,8 +1285,14 @@ def load(model_id: str, revision: str | None = None, *,
             # newer commit of a branch the cache holds an older one of.
             cache_kwargs["local_files_only"] = True
         _set_phase(f"reading '{model_id}' checkpoint from the cache")
+        # Transformers keeps the model's resolved commit on its config and the
+        # tokenizer's nowhere, so the tokenizer's is known only where the
+        # name stood for one commit before and after its files were read.
+        named = _named_commit(model_id, revision, staged_hub)
         tokenizer = AutoTokenizer.from_pretrained(
             model_id, revision=revision, **cache_kwargs)
+        tokenizer_commit = (
+            named if named == _named_commit(model_id, revision, staged_hub) else None)
         # Per-device kernel choice (see attention_implementation). None means
         # "say nothing" — HF keeps its own default, so CUDA loads are
         # byte-for-byte the call they were before this existed.
@@ -1371,6 +1402,9 @@ def load(model_id: str, revision: str | None = None, *,
             "the device can actually run, or leave it unset for 'auto'")
     steered = SteeredModel(model=model, tokenizer=tokenizer, hooked=hooked,
                            model_id=model_id, revision=revision or cached_revision(model_id),
+                           resolved_revision=full_commit(
+                               getattr(model.config, "_commit_hash", None)),
+                           resolved_tokenizer_revision=tokenizer_commit,
                            dtype=actual_dtype,
                            # Read back, not echoed: the truthful kernel even
                            # when the request said nothing (CUDA → "sdpa").

@@ -1376,8 +1376,13 @@ def test_a_sidecar_is_recognized_by_its_required_fields_not_its_name():
 
 def test_the_allowlist_stays_minimal():
     """The exception rests on being a MINIMAL allowlist of fields known not
-    to bear on the science. Widening it is a deliberate act, not a drift."""
-    assert sharding._VOLATILE_SIDECAR_FIELDS == frozenset({"extractionDate"})
+    to bear on the science. Widening it is a deliberate act, not a drift.
+
+    The loaded snapshot is one: the tensors beside it still have to match, so
+    a branch that moved between two shards without changing the weights does
+    not refuse finished work, and one that changed them does."""
+    assert sharding._VOLATILE_SIDECAR_FIELDS == frozenset(
+        {"extractionDate", "resolvedRevision", "resolvedTokenizerRevision"})
 
 
 def test_shard_local_status_files_are_never_cross_compared():
@@ -1430,6 +1435,33 @@ def test_end_to_end_merge_survives_shards_extracting_minutes_apart(
     # not a fabricated one.
     with open(os.path.join(merged, "fear.json"), encoding="utf-8") as handle:
         assert _json.load(handle)["extractionDate"] != "2026-07-24T13:41:07Z"
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_shards_that_read_two_snapshots_merge_and_the_copy_names_neither(
+        tmp_path, monkeypatch, moved):
+    """A branch that moved between two shards without changing the weights:
+    the finished shards merge, and the merged vector does not say it was built
+    on either commit. Where they agree, the record is kept."""
+    import json as _json
+    root = str(tmp_path)
+    prompts = _study_fixture(root, "shardmoved")
+    shard_dirs = _run_shards(root, "shardmoved", prompts, monkeypatch, count=2)
+    commits = ["a1" * 20, ("b2" if moved else "a1") * 20]
+    for directory, commit in zip(shard_dirs, commits):
+        path = os.path.join(directory, "fear.json")
+        with open(path, encoding="utf-8") as handle:
+            card = _json.load(handle)
+        card["resolvedRevision"] = commit
+        with open(path, "w", encoding="utf-8") as handle:
+            _json.dump(card, handle, indent=2, sort_keys=True)
+    with open(os.path.join(shard_dirs[0], "fear.json"), encoding="utf-8") as handle:
+        expected = _json.load(handle)
+    if moved:
+        del expected["resolvedRevision"]
+    merged = sharding.merge_shard_runs("shardmoved", shard_dirs, root=root)
+    with open(os.path.join(merged, "fear.json"), encoding="utf-8") as handle:
+        assert _json.load(handle) == expected
 
 
 def test_end_to_end_merge_still_refuses_genuinely_divergent_vectors(

@@ -1,4 +1,5 @@
 import Foundation
+import SteeringKit
 
 /// Is a concept's recipe still the one a sweep measured?
 ///
@@ -17,6 +18,12 @@ import Foundation
 /// artifact, the two hashes of the pin are compared. Where the record is
 /// missing or does not say, the answer is `.cannotTell`, which is said and
 /// never refused.
+///
+/// A model revision may be a branch, which is a name for weights that change.
+/// Two equal names settle nothing, so the commits the two vectors were built
+/// on do (`resolvedRevision` in a vector's sidecar): the one the sweep kept,
+/// and the one the study's recipe builds now, which is the newest copy of it,
+/// or the copy the promotion names.
 ///
 /// Server twin: `recipe_since_sweep`; shared cases:
 /// `Tests/Fixtures/cross-engine/recipe-since-sweep.json`.
@@ -43,8 +50,12 @@ enum RecipeSinceSweep {
         return nil
     }
 
+    /// `named` is the copy of the vector to promote, where the promotion names
+    /// one. Of a concept whose recipe builds its direction, another copy than
+    /// the sweep's own must hold the same numbers.
     static func compare(
-        manifest: ExperimentManifest, concept: String, sweepRun: String?
+        manifest: ExperimentManifest, concept: String, sweepRun: String?,
+        named: String? = nil
     ) -> Comparison {
         guard let sweepRun, AgentPromotion.isPlainRunName(sweepRun) else {
             return .cannotTell("the recommendation names no sweep run")
@@ -76,15 +87,34 @@ enum RecipeSinceSweep {
         // named. The vector the sweep kept says which revision it was built on.
         var unsettled: String?
         let (nowRevision, thenRevision) = (required.revision, swept.revision)
-        let kept = nowRevision == thenRevision
-            ? nil : string(object(directory.appending(component: "\(concept).json"))?["revision"])
-        let settled = settleRevision(now: nowRevision, then: thenRevision, kept: kept)
+        let byName = isAName(nowRevision, then: thenRevision)
+        let current = byName || named != nil
+            ? currentVector(manifest, now, named: named) : nil
+        let kept = nowRevision == thenRevision && !byName
+            ? nil : object(directory.appending(component: "\(concept).json"))
+        let today = builtOn(
+            current.flatMap {
+                object($0.directory.appending(component: "\($0.name).json"))
+            })
+        let settled = settleRevision(
+            now: nowRevision, then: thenRevision, kept: kept, today: today)
         if settled == .cannotTell {
-            if let nowRevision, let thenRevision {
+            if let nowRevision, nowRevision == thenRevision {
+                unsettled =
+                    "the study and sweep run '\(sweepRun)' both name model revision "
+                    + "'\(RecipeIdentity.display(nowRevision))', and a branch name, a tag, or a "
+                    + "shortened commit cannot show which commit either vector was built on"
+                    + (kept == nil ? "; the run holds no vector of '\(concept)' to check" : "")
+            } else if let nowRevision, let thenRevision {
                 unsettled =
                     "the study names model revision '\(RecipeIdentity.display(nowRevision))' and "
                     + "sweep run '\(sweepRun)' names '\(RecipeIdentity.display(thenRevision))', and "
                     + "no vector of '\(concept)' in the run shows whether they are the same commit"
+            } else if let only = nowRevision ?? thenRevision, !isCommit(only) {
+                unsettled =
+                    "only one of the study and sweep run '\(sweepRun)' names a model revision, "
+                    + "'\(RecipeIdentity.display(only))', and a branch name or a tag cannot show "
+                    + "which commit it was"
             } else {
                 unsettled =
                     "the model revision is pinned in only one of the study and sweep run "
@@ -96,7 +126,10 @@ enum RecipeSinceSweep {
         var revisions: String?
         if case .different(let measured) = settled {
             swept.revision = measured
-            let (a, b) = toldApart(nowRevision ?? "", measured)
+            var (a, b) = toldApart((byName ? today?.model : nowRevision) ?? "", measured)
+            if byName {
+                (a, b) = (at(nowRevision, a), at(thenRevision, b))
+            }
             revisions = "revision (now: \(a), in the sweep: \(b))"
         }
 
@@ -124,6 +157,13 @@ enum RecipeSinceSweep {
                 }
             }
         }
+        if named != nil, let current, now.options.method != .pinnedArtifact,
+            current.directory.standardizedFileURL.path != directory.standardizedFileURL.path,
+            let scored = keptVector(directory, concept)
+        {
+            differences += tensorDifferences(
+                scored, keptVector(current.directory, current.name))
+        }
         if !differences.isEmpty { return .different(differences) }
         if unhashed {
             return .cannotTell(
@@ -149,30 +189,130 @@ enum RecipeSinceSweep {
         case cannotTell
     }
 
+    /// The commits a vector's sidecar records its model and its tokenizer were
+    /// read from. Server twin: `recipe_since_sweep._built_on`.
+    private struct Built: Equatable {
+        let model: String
+        let tokenizer: String
+    }
+
+    /// Nil where the sidecar does not record the model's commit. A revision
+    /// that is itself a whole commit is one.
+    private static func builtOn(_ card: [String: JSONValue]?) -> Built? {
+        if let model = string(card?["resolvedRevision"]), isCommit(model, shortest: 40) {
+            let tokenizer = string(card?["resolvedTokenizerRevision"])
+            return Built(
+                model: model,
+                tokenizer: tokenizer.flatMap { isCommit($0, shortest: 40) ? $0 : nil } ?? model)
+        }
+        guard let named = string(card?["revision"]), isCommit(named, shortest: 40) else {
+            return nil
+        }
+        return Built(model: named, tokenizer: named)
+    }
+
+    /// Whether only the vectors can say what the study's revision `now` is: a
+    /// branch or a tag, or any name but a whole commit that the sweep used too.
+    private static func isAName(_ now: String?, then: String?) -> Bool {
+        guard let now, !isCommit(now, shortest: 40) else { return false }
+        return now == then || !isCommit(now)
+    }
+
     /// Whether the model revision `now` is the one the sweep ran on, where the
-    /// study at the sweep said `then` and the vector the sweep kept records
-    /// `kept`. Equal spellings are the same. Otherwise the vector decides: the
-    /// same when it records `now` (a commit may be shortened), different when
-    /// it records another full commit. A branch name now, a vector that
-    /// records no commit, or no vector settles nothing, unless both spellings
-    /// are full commits. Server twin: `recipe_since_sweep._settle_revision`.
-    private static func settleRevision(now: String?, then: String?, kept: String?) -> Revision {
-        if now == then { return .same }
-        if let kept, !kept.isEmpty {
-            // No longer pinned: the sweep ran on what it pinned.
-            guard let now else { return kept == then ? .same : .cannotTell }
-            if kept == now
-                || (isCommit(kept) && isCommit(now)
-                    && (kept.hasPrefix(now) || now.hasPrefix(kept)))
-            {
-                return .same
+    /// study at the sweep said `then`, `kept` is the sidecar of the vector the
+    /// sweep kept, and `today` what the vector the study's recipe builds now
+    /// was built on. Equal whole commits are the same. A name (`isAName`) is
+    /// settled by the commits the two vectors record, and by nothing else. A
+    /// commit is settled by the vector the sweep kept: the same when it was
+    /// built on `now` (a commit may be shortened), different when it was built
+    /// on another commit. A vector that records no commit, or no vector,
+    /// settles nothing, unless both spellings are whole commits. Server twin:
+    /// `recipe_since_sweep._settle_revision`.
+    private static func settleRevision(
+        now: String?, then: String?, kept: [String: JSONValue]?, today: Built?
+    ) -> Revision {
+        if now == then, now == nil || isCommit(now ?? "", shortest: 40) { return .same }
+        let built = builtOn(kept)
+        if isAName(now, then: then) {
+            guard let built, let today else { return .cannotTell }
+            if built.model != today.model { return .different(built.model) }
+            return built == today ? .same : .cannotTell
+        }
+        if let recorded = built?.model ?? string(kept?["revision"]), !recorded.isEmpty {
+            // No longer pinned: the sweep ran on the commit it pinned.
+            guard let now else {
+                return recorded == then && isCommit(recorded) ? .same : .cannotTell
             }
-            if isCommit(now), isCommit(kept, shortest: 40) { return .different(kept) }
+            if isCommit(recorded), recorded.hasPrefix(now) || now.hasPrefix(recorded) {
+                // One commit for the weights and another for the tokenizer is
+                // not the commit the study names.
+                return built == nil || built?.model == built?.tokenizer ? .same : .cannotTell
+            }
+            if isCommit(recorded, shortest: 40) { return .different(recorded) }
         }
         if let now, let then, isCommit(now, shortest: 40), isCommit(then, shortest: 40) {
             return .different(then)
         }
         return .cannotTell
+    }
+
+    /// The vector the study's recipe builds now: the copy the promotion names,
+    /// or the newest one. Nil where there is none, whatever the reason, which
+    /// promotion itself reports.
+    private static func currentVector(
+        _ manifest: ExperimentManifest, _ ref: ExperimentManifest.ConceptRef, named: String?
+    ) -> VectorArtifact? {
+        try? AgentPromotion.matchingVectorArtifact(
+            manifest: manifest, ref: ref, experimentName: manifest.name,
+            pinnedArtifactID: named).artifact
+    }
+
+    typealias Loaded = (vectors: ConceptVectors, sidecar: SteeringVectorSidecar)
+
+    /// The vector of `concept` kept in `directory`, or nil where it holds none
+    /// that can be read.
+    static func keptVector(_ directory: URL, _ concept: String) -> Loaded? {
+        let tensors = directory.appending(component: "\(concept).safetensors")
+        guard FileManager.default.fileExists(atPath: tensors.path) else { return nil }
+        return try? SteeringVectorStore.load(from: directory, name: concept)
+    }
+
+    /// How the vector `other` (nil where it cannot be read) differs from the
+    /// one the sweep kept, by content: the directions, and the residual norms
+    /// that turn a strength into a dose. No label is read.
+    private static func tensorDifferences(_ kept: Loaded, _ other: Loaded?) -> [String] {
+        func digest(_ rows: [[Float]]) -> String {
+            var bytes = Data()
+            for value in rows.joined() {
+                withUnsafeBytes(of: value.bitPattern.littleEndian) { bytes.append(contentsOf: $0) }
+            }
+            return ExperimentStore.sha256Hex(bytes)
+        }
+        let parts: [(String, (Loaded) -> [[Float]])] = [
+            ("vector tensors", { $0.vectors.perLayer }),
+            ("residual norms", { [$0.sidecar.residualNormPerLayer ?? []] }),
+        ]
+        return parts.compactMap { label, rows in
+            let (a, b) = (other.map { digest(rows($0)) }, digest(rows(kept)))
+            guard a != b else { return nil }
+            return "\(label) (now: \(a.map(RecipeIdentity.display) ?? "not readable"), "
+                + "in the sweep: \(RecipeIdentity.display(b)))"
+        }
+    }
+
+    /// What a promotion says where the recipe is the sweep's and the sweep's
+    /// folder no longer holds the vector it scored.
+    static func uncheckedVectorNote(
+        _ concept: String, _ sweepRun: String, _ artifact: String
+    ) -> String {
+        "sweep run '\(sweepRun)' holds no vector of '\(concept)', so the vector it scored "
+            + "could not be checked against the one this agent carries, '\(artifact)'"
+    }
+
+    /// A revision as it was named, and the commit it stood for.
+    private static func at(_ name: String?, _ commit: String) -> String {
+        guard let name, !isCommit(name, shortest: 40) else { return commit }
+        return "\(RecipeIdentity.display(name)) at \(commit)"
     }
 
     /// Two different revisions, shortened as every hash is, and further only
@@ -243,6 +383,20 @@ enum RecipeSinceSweep {
             ? "steerlab-cli experiment extract \(manifest.name)"
             : "on the server engine: steerlab-server experiment extract \(manifest.name)"
         return "extract the new vector, which is not in this workspace yet (\(command)), then "
+    }
+
+    /// The ways forward where the promotion names a copy the sweep did not
+    /// measure. `unnamed` is the same comparison with no copy named: unless
+    /// that differs too, promoting without the name takes the sweep's own.
+    /// The server's twin also prints the promotion by hand of the named copy;
+    /// this command line has no flag that names one.
+    static func namedCopyRepair(
+        _ manifest: ExperimentManifest, _ concept: String, unnamed: Comparison
+    ) -> String {
+        let again = "sweep again, so the scores are the new vector's: \(sweepAgain(manifest))"
+        if case .different = unnamed { return again }
+        return "promote without naming a copy, and the agent takes the vector the sweep "
+            + "scored: steerlab-cli experiment promote \(manifest.name) \(concept); or \(again)"
     }
 
     /// The two ways forward, `extractFirst` as `needsExtraction` answers.

@@ -42,8 +42,22 @@ import Testing
             let chosen: String?
             let refusal: String?
         }
+        struct Moved: Decodable {
+            struct Candidate: Decodable {
+                let run: String
+                let sidecar: [String: JSONValue]
+            }
+            let label: String
+            let now: ExperimentManifest
+            let inTheSweep: JSONValue
+            let candidates: [Candidate]
+            let expect: Expect
+            let chosen: String?
+            let recipeIdentityHash: String?
+        }
         let sweepRun: String
         let recipe: [Recipe]
+        let movedRevision: [Moved]
         let pinnedStudy: ExperimentManifest
         let sidecar: [String: JSONValue]
         let pinnedSource: [Pinned]
@@ -79,16 +93,46 @@ import Testing
                 if let vector = entry.runVector, vector != .null {
                     try write(vector, contract.sweepRun, "fear.json")
                 }
-                let expected: RecipeSinceSweep.Comparison =
-                    switch entry.expect.outcome {
-                    case "same": .same
-                    case "different": .different(entry.expect.differences ?? [])
-                    default: .cannotTell(entry.expect.reason ?? "")
-                    }
                 #expect(
                     RecipeSinceSweep.compare(
                         manifest: entry.now, concept: "fear", sweepRun: contract.sweepRun)
-                        == expected, "\(entry.label)")
+                        == comparison(entry.expect), "\(entry.label)")
+            }
+        }
+    }
+
+    private func comparison(_ expect: Contract.Expect) -> RecipeSinceSweep.Comparison {
+        switch expect.outcome {
+        case "same": .same
+        case "different": .different(expect.differences ?? [])
+        default: .cannotTell(expect.reason ?? "")
+        }
+    }
+
+    /// A model revision that is a name is settled by the commits the vectors
+    /// record, and the agent carries the vector the sweep scored.
+    @Test func aRevisionThatIsANameIsSettledAsTheContractSays() throws {
+        let contract = try contract()
+        #expect(contract.movedRevision.count >= 23)
+        for entry in contract.movedRevision {
+            try ExperimentRootOverrideLock.withTempRoot(prefix: "moved-revision") { root in
+                WorkspaceRoot.programmaticOverride = root
+                defer { WorkspaceRoot.programmaticOverride = nil }
+                try write(entry.inTheSweep, contract.sweepRun, "experiment.json")
+                for candidate in entry.candidates {
+                    try write(.object(candidate.sidecar), candidate.run, "fear.json")
+                    try write(.string("not tensors"), candidate.run, "fear.safetensors")
+                }
+                let found = RecipeSinceSweep.compare(
+                    manifest: entry.now, concept: "fear", sweepRun: contract.sweepRun)
+                #expect(found == comparison(entry.expect), "\(entry.label)")
+                let match = try? AgentPromotion.matchingVectorArtifact(
+                    manifest: entry.now, ref: entry.now.concepts[0], experimentName: "study",
+                    sweepRun: contract.sweepRun, since: found)
+                #expect(
+                    match?.artifact.directory.lastPathComponent == entry.chosen,
+                    "\(entry.label)")
+                #expect(match?.recipeIdentityHash == entry.recipeIdentityHash, "\(entry.label)")
             }
         }
     }
@@ -509,6 +553,141 @@ import Testing
             #expect(agent.promotion?.metrics == nil && agent.promotion?.control == nil)
             #expect(agent.promotion?.recipeChangedSinceSweep != nil)
         }
+    }
+
+    // MARK: - A model revision that is a branch, through the real loader
+
+    /// `main` at the sweep and `main` at the later extraction, which read
+    /// other weights: refused by the criterion and by freeze, and by hand the
+    /// new vector carries none of the old scores.
+    @Test func aBranchThatMovedIsAnotherRecipe() async throws {
+        try await withWorkspace("moved") { _, built in
+            let said = "revision (now: main at b2b2b2b2b2b2…, in the sweep: main at a1a1a1a1a1a1…)"
+            let ordinary = await mac(["promote", "s", "fear"])
+            #expect(ordinary.exit != 0 && ordinary.text.contains(said), "\(ordinary.text)")
+            #expect(agents().isEmpty)
+            let study = try ExperimentStore.load(name: "s")
+            let gate = try #require(RecipeSinceSweep.freezeOutcome(study, name: "s"))
+            #expect(gate.gate == .selectionEvidence && gate.refusal.contains(said))
+
+            let byHand = await mac([
+                "promote", "s", "fear", "--cell", "2:0.4", "--reason", "a first look",
+            ])
+            #expect(byHand.exit == 0, "\(byHand.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.metrics == nil && agent.promotion?.control == nil)
+            #expect(agent.promotion?.recipeChangedSinceSweep?.contains(said) == true)
+            #expect(agent.injections[0].vectorArtifactID == built.other)
+            #expect(try injected(agent) != sweptDirection(built.sweepRun))
+        }
+    }
+
+    /// Pinned afterwards to the commit the sweep ran on, though a newer
+    /// vector of the moved branch exists; and a branch that did not move.
+    @Test(arguments: ["moved", "still"])
+    func theAgentCarriesTheVectorTheSweepScored(_ kind: String) async throws {
+        try await withWorkspace(kind) { _, built in
+            if kind == "moved" {
+                try ExperimentStore.setModelRevision(
+                    String(repeating: "a1", count: 20), experimentName: "s")
+            }
+            let study = try ExperimentStore.load(name: "s")
+            #expect(RecipeSinceSweep.freezeOutcome(study, name: "s") == nil)
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            #expect(!promoted.text.contains("is not known"))
+            let agent = try #require(agents().first)
+            #expect(agent.injections[0].vectorArtifactID == "runs/\(built.sweepRun)/fear")
+            #expect(try injected(agent) == sweptDirection(built.sweepRun))
+            #expect(agent.promotion?.promotedBy == "criterion" && agent.promotion?.metrics != nil)
+        }
+    }
+
+    /// A copy the promotion names passes by its numbers, not its labels, and
+    /// the way out that is printed runs.
+    @Test(arguments: [true, false])
+    func aNamedCopyIsComparedByItsNumbers(_ equal: Bool) async throws {
+        try await withWorkspace("still") { root, built in
+            if !equal {
+                let folder = root.appending(path: built.other).deletingLastPathComponent()
+                let (vectors, sidecar) = try SteeringVectorStore.load(from: folder, name: "fear")
+                let turned = ConceptVectors(perLayer: vectors.perLayer.map { $0.map { -$0 } })
+                try SteeringVectorStore.save(
+                    vectors: turned, sidecar: sidecar, to: folder, name: "fear")
+            }
+            let pins = AgentPromotion.Pins(
+                sweepRun: built.sweepRun, vectorArtifactID: built.other)
+            guard !equal else {
+                let record = try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear", pins: pins, log: { _ in })
+                #expect(record.artifact.injections[0].vectorArtifactID == built.other)
+                #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
+                #expect(record.artifact.promotion?.metrics != nil)
+                return
+            }
+            let error = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear", pins: pins, log: { _ in })
+            }
+            #expect(error.reason.contains("vector tensors (now: "))
+            #expect(agents().isEmpty)
+            let repair = try #require(error.lifecycleRefusal?.repairAction)
+            #expect(
+                repair
+                    == "promote without naming a copy, and the agent takes the vector the sweep "
+                    + "scored: steerlab-cli experiment promote s fear; or sweep again, so the "
+                    + "scores are the new vector's: steerlab-cli experiment sweep s")
+            let printed = await mac(["promote", "s", "fear"])
+            #expect(printed.exit == 0, "\(printed.text)")
+            #expect(try injected(#require(agents().first)) == sweptDirection(built.sweepRun))
+        }
+    }
+
+    @Test func aRunThatKeptNoVectorIsSaid() async throws {
+        try await withWorkspace("swept") { root, built in
+            let copy = try python(root, "extract")
+            for suffix in ["json", "safetensors"] {
+                try FileManager.default.removeItem(
+                    at: root.appending(path: "runs/\(built.sweepRun)/fear.\(suffix)"))
+            }
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            #expect(
+                promoted.text.contains(
+                    "sweep run '\(built.sweepRun)' holds no vector of 'fear', so the vector it "
+                        + "scored could not be checked against the one this agent carries, "
+                        + "'runs/\(copy.sweepRun)/fear'"), "\(promoted.text)")
+        }
+    }
+
+    /// The commit a load read is the name of its snapshot folder, and nothing
+    /// else is; and a sidecar read and written again here keeps the record.
+    @Test func theCommitALoadReadIsRecordedAndKept() throws {
+        let commit = String(repeating: "a1", count: 20)
+        let hub = URL(filePath: "/hub/models--org--m")
+        func named(_ path: String) -> String? {
+            SteeredContainerLoader.snapshotCommit(hub.appending(path: path))
+        }
+        #expect(named("snapshots/\(commit)") == commit)
+        #expect(named("snapshots/main") == nil)
+        #expect(named(commit) == nil)
+
+        var card = try contract().sidecar
+        let old = try JSONDecoder().decode(
+            SteeringVectorSidecar.self, from: JSONEncoder().encode(card))
+        #expect(old.resolvedRevision == nil && old.resolvedTokenizerRevision == nil)
+        let other = String(repeating: "b2", count: 20)
+        card["resolvedRevision"] = .string(commit)
+        card["resolvedTokenizerRevision"] = .string(other)
+        let read = try JSONDecoder().decode(
+            SteeringVectorSidecar.self, from: JSONEncoder().encode(card))
+        let again = try JSONDecoder().decode(
+            [String: JSONValue].self, from: JSONEncoder().encode(read))
+        #expect(again["resolvedRevision"] == .string(commit))
+        #expect(again["resolvedTokenizerRevision"] == .string(other))
+        #expect(
+            RecipeIdentity.candidate(sidecar: read).components
+                == RecipeIdentity.candidate(sidecar: old).components)
     }
 
     /// A study that reasons asks two questions of a sweep folder that is not

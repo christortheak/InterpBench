@@ -18,7 +18,9 @@ study ``s`` of an existing workspace is extracted. ``branch`` and ``short``:
 study ``s`` is swept with its revision given as ``main`` or as a short commit.
 ``regenerated``: ``swept``, its recommendation marked as one whose baseline was
 generated again at a resume; ``unrecorded``: the same with the mark's other
-shape (:data:`UNRECORDED`).
+shape (:data:`UNRECORDED`). ``moved`` and ``still``: study ``s``, whose
+revision is ``main``, is swept and then extracted, through the real loader; in
+the first the branch moved in between (``moving_branch_workspace``).
 """
 from __future__ import annotations
 
@@ -196,7 +198,8 @@ def swept_direction(root, run, layer=2):
 
 def build(root, case, monkeypatch) -> dict:
     os.makedirs(root, exist_ok=True)
-    patched(monkeypatch)
+    if case not in ("moved", "still"):
+        patched(monkeypatch)
     if case == "pinned":
         study(root, "seed")
         first, second = source(root, "1", [1.0, 0.0]), source(root, "2", [0.0, 1.0])
@@ -224,6 +227,13 @@ def build(root, case, monkeypatch) -> dict:
         return {"sweepRun": run, "other": ""}
     if case == "extract":
         return {"sweepRun": extract(root, "s"), "other": ""}
+    if case in ("moved", "still"):
+        import moving_branch_workspace as moving
+        branch = moving.Branch(root, root + "-hub", monkeypatch)
+        run = branch.sweep()
+        if case == "moved":
+            branch.point(moving.B)
+        return {"sweepRun": run, "other": f"runs/{branch.extract()}/fear"}
     if case == "again":
         return {"sweepRun": sweep(root, "s"), "other": ""}
     if case == "released":

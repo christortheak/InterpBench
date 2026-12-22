@@ -8,6 +8,19 @@ public struct SteeringVectorSidecar: Codable, Sendable {
     public var schemaVersion: Int?
     public var modelID: String
     public var revision: String?
+    /// The commit the model's files were actually read from. `revision` is
+    /// the name the load was given, which may be a branch that has since
+    /// moved; this is the snapshot that name stood for at the load. **Absent
+    /// = not recorded**, never filled in later from what a branch names now.
+    /// Outside every identity and digest: two vectors of one recipe may
+    /// differ in it, which is what `RecipeSinceSweep` reads it for. Pinned
+    /// cross-engine contract: same JSON keys on the server's
+    /// `vector_store.SteeringVectorSidecar`.
+    public var resolvedRevision: String? = nil
+    /// Present only where the tokenizer was read from ANOTHER commit than the
+    /// model: the mark that no one commit describes the load. This engine
+    /// reads both from one snapshot folder, so only the server writes it.
+    public var resolvedTokenizerRevision: String? = nil
     public var concept: String
     public var stimulusSetHash: String
     public var layerCount: Int

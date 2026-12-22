@@ -2451,7 +2451,12 @@ def _describe_key(key: tuple) -> str:
 #: reading look like cross-shard nondeterminism (external review round 3,
 #: finding 1). Deliberately an explicit, minimal ALLOWLIST of things known
 #: not to bear on the science: everything else still has to match exactly.
-_VOLATILE_SIDECAR_FIELDS = frozenset({"extractionDate"})
+#: The snapshot a shard's model was read from joins it, since the weights are
+#: held to one another by the tensors themselves: shards of one submitted run
+#: that read two snapshots and derived the same tensors complete, and the
+#: merged copy then names no snapshot (:func:`_without_disputed_snapshot`).
+_SNAPSHOT_SIDECAR_FIELDS = ("resolvedRevision", "resolvedTokenizerRevision")
+_VOLATILE_SIDECAR_FIELDS = frozenset({"extractionDate", *_SNAPSHOT_SIDECAR_FIELDS})
 
 
 #: Keys that identify a JSON object as a VECTOR SIDECAR rather than some
@@ -2504,6 +2509,19 @@ def _shared_artifacts_agree(payload: bytes, other: bytes) -> bool:
     left_is_sidecar, left = _comparable_json(payload)
     right_is_sidecar, right = _comparable_json(other)
     return left_is_sidecar and right_is_sidecar and left == right
+
+
+def _without_disputed_snapshot(payloads: list[bytes]) -> bytes | None:
+    """The merged copy of a vector sidecar whose shards do not all record the
+    same loaded snapshot: the first one's, without that record, which then
+    reads as "not recorded". None where they agree, or for any other file."""
+    cards = [_comparable_json(payload)[0] and json.loads(payload) for payload in payloads]
+    if not all(cards) or all(
+            card.get(key) == cards[0].get(key)
+            for card in cards for key in _SNAPSHOT_SIDECAR_FIELDS):
+        return None
+    kept = {k: v for k, v in cards[0].items() if k not in _SNAPSHOT_SIDECAR_FIELDS}
+    return json.dumps(kept, indent=2, sort_keys=True).encode("utf-8")
 
 
 def _differing_json_fields(payload: bytes, other: bytes) -> str | None:
@@ -2631,9 +2649,12 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None) -> Non
         source = os.path.join(stamps[0]["_dir"], entry)
         with open(source, "rb") as handle:
             payload = handle.read()
+        copies = [payload]
         for stamp in stamps[1:]:
             with open(os.path.join(stamp["_dir"], entry), "rb") as other_handle:
                 other_payload = other_handle.read()
+            if entry.endswith(".json"):
+                copies.append(other_payload)
             if not _shared_artifacts_agree(payload, other_payload):
                 fields = _differing_json_fields(payload, other_payload)
                 raise ShardMergeError(
@@ -2643,7 +2664,10 @@ def _copy_invariant_artifacts(stamps: list[dict], merged_dir: str | None) -> Non
                     + (f" in {fields}" if fields else "")
                     + " — cross-shard nondeterminism; do not trust these "
                     "partials")
-        if merged_dir is not None:
+        undisputed = _without_disputed_snapshot(copies) if len(copies) > 1 else None
+        if undisputed is not None:
+            write(entry, undisputed)
+        elif merged_dir is not None:
             shutil.copyfile(source, os.path.join(merged_dir, entry))
 
 

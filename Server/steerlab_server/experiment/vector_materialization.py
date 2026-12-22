@@ -439,6 +439,7 @@ def persist_vectors(bundles: dict[str, ConceptVectorBundle], manifest: manifest_
             neutral_corpus_hash=(bundle.neutral_corpus_hash
                                  if bundle.pinned_from is not None
                                  else manifest.neutral_corpus_hash))
+        vector_store_module.stamp_loaded_snapshot(sidecar, model)
         sidecar.grandMeanPopulation = bundle.grand_mean_population
         sidecar.designatedReference = bundle.designated_reference
         # Materialized-from-pinned-bytes provenance: the copy in this run

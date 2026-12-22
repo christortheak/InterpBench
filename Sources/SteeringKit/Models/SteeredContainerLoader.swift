@@ -30,6 +30,24 @@ public enum SteeredContainerLoader {
         )
     }
 
+    /// The commit whose files `container` was loaded from: the name of the
+    /// snapshot folder the load itself resolved, so a branch that moves later
+    /// does not change the answer. Nil when it was not loaded from a snapshot
+    /// of the Hugging Face cache. Server twin: `SteeredModel.resolved_revision`.
+    public static func resolvedRevision(of container: ModelContainer) async -> String? {
+        guard let directory = try? await container.modelDirectory else { return nil }
+        return snapshotCommit(directory)
+    }
+
+    /// The commit a snapshot folder (`…/snapshots/<commit>`) is named for.
+    static func snapshotCommit(_ directory: URL) -> String? {
+        let commit = directory.lastPathComponent
+        guard isCommitHash(commit), commit == commit.lowercased(),
+            directory.deletingLastPathComponent().lastPathComponent == "snapshots"
+        else { return nil }
+        return commit
+    }
+
     /// Download a model's snapshot into the HF cache WITHOUT loading it into
     /// MLX — the "install" half of `load`, so an install can be offered as its
     /// own visible, cancellable operation instead of happening invisibly
