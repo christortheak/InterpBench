@@ -1361,7 +1361,8 @@ public final class ExperimentPanel {
     /// them with the Keychain key, and hand the judgments to the server's
     /// completion verb (which verifies every pin and replays the selection).
     public func judgeAwaitingSweep(
-        study: String, awaiting: ClusterClient.AwaitingSweepJudgment
+        study: String, awaiting: ClusterClient.AwaitingSweepJudgment,
+        using judgeCall: SweepJudgmentRunner.JudgeCall = SweepJudgmentRunner.liveJudge
     ) async {
         let environment = operationEnvironment
         guard let context = awaitingJudgmentContext,
@@ -1385,6 +1386,7 @@ public final class ExperimentPanel {
         do {
             let judgmentRun = try await SweepJudgmentRunner.judgeAndComplete(
                 client: client, experiment: study, awaiting: awaiting,
+                using: judgeCall,
                 onProgress: { [weak self] progress in
                     await MainActor.run {
                         guard environment.isCurrent(context, selection: true) else { return }
@@ -1401,8 +1403,18 @@ public final class ExperimentPanel {
             refresh()
         } catch {
             guard environment.isCurrent(context, selection: true) else { return }
-            remoteJobs.remoteStatus = RefusalPresentation(
-                error, context: "Judging the sweep on this Mac failed.").summary
+            if let judged = error as? SweepAlreadyJudged {
+                remoteJobs.remoteStatus = RefusalPresentation(
+                    judged, advice: SweepAlreadyJudged.advice).summary
+            } else {
+                remoteJobs.remoteStatus = RefusalPresentation(
+                    error, context: "Judging the sweep on this Mac failed.").summary
+            }
+            // The server may have completed it all the same (a lost answer):
+            // a run that no longer awaits judgment must not offer Judge, which
+            // would pay the judge for every packet again.
+            await refreshAwaitingSweepJudgments(study: study)
+            if error is SweepAlreadyJudged { refresh() }
         }
     }
 

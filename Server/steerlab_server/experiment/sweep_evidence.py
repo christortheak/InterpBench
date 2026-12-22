@@ -218,7 +218,9 @@ def _context_counts(info: dict) -> dict:
 
 class SweepCompletionConflict(lifecycle_gates.LifecycleValueError):
     """This completion cannot be accepted because of another one of the same
-    sweep: a different judgment already stands, or one is still at work."""
+    sweep: a different judgment already stands, or one is still at work.
+    ``accepted_run`` names the one that stands."""
+    accepted_run: str | None = None
 
 
 def _completion_command(name: str, sweep_run: str, judgments: str) -> str:
@@ -264,7 +266,7 @@ def _require_accepted_answers(name, sweep_run, run_directory, judgments, _log) -
         return
     judged = os.path.basename(run_directory)
     file = shlex.quote(os.path.join(run_directory, "judgments.jsonl"))
-    raise SweepCompletionConflict(
+    conflict = SweepCompletionConflict(
         f"sweep run '{sweep_run}' already has an accepted judgment, run '{judged}', "
         f"made {_accepted_at(run_directory)}, and {different} of the {len(judgments)} "
         "answers given here differ from it. A sweep has one accepted judgment: that one "
@@ -273,6 +275,8 @@ def _require_accepted_answers(name, sweep_run, run_directory, judgments, _log) -
                "does not hold it yet, write it by completing with the accepted answers: "
                f"{_completion_command(name, sweep_run, file)}. To judge again, sweep "
                f"again and judge the new run: steerlab-server experiment sweep {name}")
+    conflict.accepted_run = judged
+    raise conflict
 
 
 def _completion_in_progress(name, sweep_run, held) -> SweepCompletionConflict:

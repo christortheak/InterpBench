@@ -186,6 +186,12 @@ extension ClusterClient {
         return packets
     }
 
+    /// How long a sweep completion may take to answer. The server waits up to
+    /// 60 seconds for another completion of the same sweep
+    /// (`completion_claims.WAIT_SECONDS`), and then does its own work;
+    /// URLSession's 60-second default gave up just before it answered.
+    static let sweepCompletionTimeout: TimeInterval = 300
+
     /// `POST /api/experiment/{name}/sweep/complete-judgment` — the server
     /// verifies every pin (packet hash, judge names, coverage, experiment
     /// epoch) and replays the selection. Returns the judgment run directory.
@@ -198,10 +204,16 @@ extension ClusterClient {
             var judgments: [SweepJudgmentEntry]
         }
         struct Response: Decodable { var runDirectory: String }
-        let response: Response = try await post(
-            "/api/experiment/\(experiment)/sweep/complete-judgment",
-            body: Body(sweepRun: sweepRun, judgments: judgments))
-        return response.runDirectory
+        do {
+            let response: Response = try await post(
+                "/api/experiment/\(experiment)/sweep/complete-judgment",
+                body: Body(sweepRun: sweepRun, judgments: judgments),
+                timeout: Self.sweepCompletionTimeout)
+            return response.runDirectory
+        } catch let error as ClientError {
+            if let judged = SweepAlreadyJudged(sweepRun: sweepRun, answer: error) { throw judged }
+            throw error
+        }
     }
 
     /// `POST /api/experiment/{name}/evaluate/complete-judgment` — verifies
@@ -221,6 +233,33 @@ extension ClusterClient {
             body: Body(evaluateRun: evaluateRun, judgments: judgments))
         return response.runDirectory
     }
+}
+
+/// The server refused these answers because the sweep already has an accepted
+/// judgment with different ones. Nothing failed: that judgment stands.
+public struct SweepAlreadyJudged: LocalizedError, Sendable, Equatable {
+    public let sweepRun: String
+    public let judgmentRun: String
+
+    /// Read from the completion route's 409; nil for any other answer.
+    init?(sweepRun: String, answer: ClusterClient.ClientError) {
+        struct Body: Decodable { var code: String?; var judgmentRun: String? }
+        guard case .badResponse(409, let text) = answer,
+            let body = try? JSONDecoder().decode(Body.self, from: Data(text.utf8)),
+            body.code == "sweepAlreadyJudged", let run = body.judgmentRun
+        else { return nil }
+        self.sweepRun = sweepRun
+        judgmentRun = run
+    }
+
+    public var errorDescription: String? {
+        "Sweep run '\(sweepRun)' already has an accepted judgment, run "
+            + "'\(judgmentRun)'. It stands. The answers just given on this Mac "
+            + "differ from it and were not recorded."
+    }
+
+    static let advice = "Use the accepted result. To judge again, run the sweep "
+        + "again and judge the new run."
 }
 
 /// Phase-2 driver: judge every packet with every pinned EXTERNAL judge —
