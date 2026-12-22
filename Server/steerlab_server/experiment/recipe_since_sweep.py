@@ -20,11 +20,18 @@ the prompts, or the presentation is no change here. Where the record is
 missing or does not say, the answer is :data:`CANNOT_TELL`, which is said and
 never refused.
 
+A model revision may be a branch, which is a name for weights that change. Two
+equal names settle nothing, so the commits the two vectors were built on do
+(``resolvedRevision`` in a vector's sidecar): the one the sweep kept, and the
+one the study's recipe builds now, which is the newest copy of it, or the copy
+the promotion names.
+
 Swift twin: ``RecipeSinceSweep``; shared cases:
 ``Tests/Fixtures/cross-engine/recipe-since-sweep.json``.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -91,25 +98,60 @@ def _commit(value, shortest: int = 7) -> bool:
         "[0-9a-f]{%d,40}" % shortest, value) is not None
 
 
-def _settle_revision(now, then, kept) -> tuple[str, str | None]:
-    """Whether the model revision ``now`` is the one the sweep ran on, where
-    the study at the sweep said ``then`` and the vector the sweep kept records
-    ``kept``; and, for :data:`DIFFERENT`, the revision the sweep ran on.
+def _built_on(card) -> tuple[str, str] | None:
+    """The commits a vector's sidecar records its model and its tokenizer were
+    read from, or None where it does not record the model's. The tokenizer's
+    is recorded only where it was another. A revision that is itself a whole
+    commit is one."""
+    card = card or {}
+    model = card.get("resolvedRevision")
+    if not _commit(model, 40):
+        named = card.get("revision")
+        return (named, named) if _commit(named, 40) else None
+    tokenizer = card.get("resolvedTokenizerRevision")
+    return model, tokenizer if _commit(tokenizer, 40) else model
 
-    Equal spellings are the same. Otherwise the vector decides: the same when
-    it records ``now`` (a commit may be shortened), different when it records
-    another full commit. A branch name now, a vector that records no commit,
-    or no vector settles nothing, unless both spellings are full commits."""
-    if now == then:
+
+def _is_a_name(now, then) -> bool:
+    """Whether only the vectors can say what the study's revision ``now`` is:
+    a branch or a tag, or any name but a whole commit that the sweep used
+    too."""
+    return now is not None and not _commit(now, 40) and (now == then or not _commit(now))
+
+
+def _settle_revision(now, then, kept, current) -> tuple[str, str | None]:
+    """Whether the model revision ``now`` is the one the sweep ran on, where
+    the study at the sweep said ``then``, ``kept`` is the sidecar of the
+    vector the sweep kept, and ``current`` that of the vector the study's
+    recipe builds now; and, for :data:`DIFFERENT`, the revision the sweep ran
+    on.
+
+    Equal whole commits are the same. A name (:func:`_is_a_name`) is settled
+    by the commits the two vectors record, and by nothing else. A commit is
+    settled by the vector the sweep kept: the same when it was built on
+    ``now`` (a commit may be shortened), different when it was built on
+    another commit. A vector that records no commit, or no vector, settles
+    nothing, unless both spellings are whole commits."""
+    if now == then and (now is None or _commit(now, 40)):
         return SAME, None
-    if isinstance(kept, str) and kept:
-        if now is None:  # no longer pinned: the sweep ran on what it pinned
-            return (SAME if kept == then else CANNOT_TELL), None
-        if kept == now or (_commit(kept) and _commit(now)
-                           and (kept.startswith(now) or now.startswith(kept))):
-            return SAME, None
-        if _commit(now) and _commit(kept, 40):
-            return DIFFERENT, kept
+    built = _built_on(kept)
+    if _is_a_name(now, then):
+        today = _built_on(current)
+        if built is None or today is None:
+            return CANNOT_TELL, None
+        if built[0] != today[0]:
+            return DIFFERENT, built[0]
+        return (SAME if built == today else CANNOT_TELL), None
+    recorded = built[0] if built else (kept or {}).get("revision")
+    if isinstance(recorded, str) and recorded:
+        if now is None:  # no longer pinned: the sweep ran on the commit it pinned
+            return (SAME if recorded == then and _commit(then) else CANNOT_TELL), None
+        if _commit(recorded) and (recorded.startswith(now) or now.startswith(recorded)):
+            # One commit for the weights and another for the tokenizer is not
+            # the commit the study names.
+            return (SAME if built is None or built[0] == built[1] else CANNOT_TELL), None
+        if _commit(recorded, 40):
+            return DIFFERENT, recorded
     if _commit(now, 40) and _commit(then, 40):
         return DIFFERENT, then
     return CANNOT_TELL, None
@@ -125,9 +167,50 @@ def _told_apart(a: str, b: str) -> tuple[str, str]:
     return tuple(v if len(v) <= keep else v[:keep] + "…" for v in (a, b))
 
 
-def compare(manifest, concept: str, sweep_run, root) -> Comparison:
+def _at(name: str, commit: str) -> str:
+    """A revision as it was named, and the commit it stood for."""
+    return commit if _commit(name, 40) else f"{recipe_identity._display(name)} at {commit}"
+
+
+def kept_vector(run_dir: str, concept: str):
+    """The vector of ``concept`` the sweep in ``run_dir`` kept, loaded with its
+    sidecar, or None where the run holds none that can be read."""
+    from ..steering import vector_store
+    try:
+        return vector_store.load(run_dir, concept)
+    except Exception:  # noqa: BLE001 — absent and unreadable are one answer here
+        return None
+
+
+def _tensor_differences(kept, other) -> list[str]:
+    """How the vector ``other`` (loaded, or None where it cannot be read)
+    differs from the one the sweep kept, by content: the directions, and the
+    residual norms that turn a strength into a dose. No label is read."""
+    def digest(rows) -> str:
+        import numpy as np
+        return hashlib.sha256(b"".join(
+            np.asarray(row, dtype="<f4").tobytes() for row in rows)).hexdigest()
+
+    differences = []
+    for label, rows in (
+            ("vector tensors", lambda v: v[0].per_layer),
+            ("residual norms", lambda v: [v[1].residualNormPerLayer or []])):
+        a = digest(rows(other)) if other is not None else None
+        b = digest(rows(kept))
+        if a != b:
+            now = recipe_identity._display(a) if a else "not readable"
+            differences.append(
+                f"{label} (now: {now}, in the sweep: {recipe_identity._display(b)})")
+    return differences
+
+
+def compare(manifest, concept: str, sweep_run, root, pins=None) -> Comparison:
     """``concept``'s recipe in ``manifest`` (and its pinned source) against
-    the study as the sweep run ``sweep_run`` recorded it."""
+    the study as the sweep run ``sweep_run`` recorded it.
+
+    ``pins`` (``promote.PromotionPins``) may name the copy of the vector to
+    promote. Of a concept whose recipe builds its direction, another copy than
+    the sweep's own must hold the same numbers."""
     from . import paths
     from .manifest import Manifest
     if not isinstance(sweep_run, str) or not sweep_run \
@@ -158,11 +241,27 @@ def compare(manifest, concept: str, sweep_run, root) -> Comparison:
     # The vector the sweep kept says which revision it was built on.
     unsettled = None
     now_revision, then_revision = required.get("revision"), swept.get("revision")
-    kept = (_read_object(os.path.join(run_dir, f"{concept}.json")) or {}).get("revision") \
-        if now_revision != then_revision else None
-    settled, measured = _settle_revision(now_revision, then_revision, kept)
+    named = getattr(pins, "vector_artifact_id", None)
+    by_name = _is_a_name(now_revision, then_revision)
+    current = _current_vector(manifest, now, root, pins) if by_name or named else None
+    kept = None if now_revision == then_revision and not by_name \
+        else _read_object(os.path.join(run_dir, f"{concept}.json"))
+    card = _read_object(current.id + ".json") if current is not None else None
+    settled, measured = _settle_revision(now_revision, then_revision, kept, card)
     if settled == CANNOT_TELL:
-        if None in (now_revision, then_revision):
+        if now_revision == then_revision:
+            unsettled = (f"the study and sweep run '{sweep_run}' both name model revision "
+                         f"'{recipe_identity._display(now_revision)}', and a branch name, a "
+                         "tag, or a shortened commit cannot show which commit either "
+                         "vector was built on"
+                         + ("" if kept is not None else
+                            f"; the run holds no vector of '{concept}' to check"))
+        elif None in (now_revision, then_revision) and not _commit(
+                now_revision or then_revision):
+            unsettled = (f"only one of the study and sweep run '{sweep_run}' names a model "
+                         f"revision, '{recipe_identity._display(now_revision or then_revision)}'"
+                         ", and a branch name or a tag cannot show which commit it was")
+        elif None in (now_revision, then_revision):
             unsettled = (f"the model revision is pinned in only one of the study and "
                          f"sweep run '{sweep_run}', and the run holds no vector of "
                          f"'{concept}' that records revision "
@@ -175,9 +274,14 @@ def compare(manifest, concept: str, sweep_run, root) -> Comparison:
                          f"'{concept}' in the run shows whether they are the same commit")
     swept = {**swept, "revision": measured if settled == DIFFERENT else now_revision}
 
+    revisions = None
+    if settled == DIFFERENT:
+        shown = _told_apart(_built_on(card)[0] if by_name else now_revision, measured)
+        if by_name:
+            shown = _at(now_revision, shown[0]), _at(then_revision, shown[1])
+        revisions = "revision (now: {}, in the sweep: {})".format(*shown)
     differences = [
-        "revision (now: {}, in the sweep: {})".format(*_told_apart(now_revision, measured))
-        if settled == DIFFERENT and d.startswith("revision (") else _reworded(d)
+        revisions if revisions is not None and d.startswith("revision (") else _reworded(d)
         for d in recipe_identity.diff_fields(required, swept)]
     source_now, source_then = pinned_source(now), pinned_source(then)
     unhashed = False
@@ -189,6 +293,12 @@ def compare(manifest, concept: str, sweep_run, root) -> Comparison:
                 differences.append(
                     f"vectorArtifact.{key} (now: {recipe_identity._display(source_now[key])}, "
                     f"in the sweep: {recipe_identity._display(source_then[key])})")
+    if named and current is not None and source_now is None \
+            and os.path.normpath(current.runDirectory) != os.path.normpath(run_dir):
+        scored = kept_vector(run_dir, concept)
+        if scored is not None:
+            differences += _tensor_differences(
+                scored, kept_vector(current.runDirectory, current.name))
     if differences:
         return Comparison(DIFFERENT, differences=tuple(differences))
     if unhashed:
@@ -197,6 +307,24 @@ def compare(manifest, concept: str, sweep_run, root) -> Comparison:
     if unsettled is not None:
         return _cannot_tell(unsettled)
     return Comparison(SAME)
+
+
+def _current_vector(manifest, ref, root, pins):
+    """The vector the study's recipe builds now: the copy ``pins`` names, or
+    the newest one. None where there is none, whatever the reason, which
+    promotion itself reports."""
+    from . import promote
+    try:
+        return promote._matching_vector_artifact(manifest, ref, root, pins=pins)[0]
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def unchecked_vector_note(concept: str, sweep_run: str, artifact: str) -> str:
+    """What a promotion says where the recipe is the sweep's and the sweep's
+    folder no longer holds the vector it scored."""
+    return (f"sweep run '{sweep_run}' holds no vector of '{concept}', so the vector it "
+            f"scored could not be checked against the one this agent carries, '{artifact}'")
 
 
 # --- what is said ----------------------------------------------------------------
@@ -242,6 +370,24 @@ def needs_extraction(manifest, concept: str, sweep_run, root) -> bool:
 def _extract_first(name: str) -> str:
     return ("extract the new vector, which is not in this workspace yet "
             f"({vocabulary.study_verb('extract', name)}), then ")
+
+
+def named_copy_repair(name: str, concept: str, layer, alpha, sweep_run: str,
+                      artifact: str, unnamed: Comparison) -> str:
+    """The ways forward where the promotion names a copy the sweep did not
+    measure. ``unnamed`` is the same comparison with no copy named: unless
+    that differs too, promoting without the name takes the sweep's own."""
+    import shlex
+    from . import held_sweep_conditions as held
+    program = f"{vocabulary.ENGINE_PROGRAM} experiment promote {name} {concept}"
+    pinned = f" --sweep-run {sweep_run} --expect-artifact {shlex.quote(artifact)}"
+    first = ("sweep again, so the scores are the new vector's: " + held.sweep_again(name)
+             if unnamed.outcome == DIFFERENT else
+             "promote without naming a copy, and the agent takes the vector the sweep "
+             f"scored: {program} --sweep-run {sweep_run}")
+    return (f"choose one: (a) {first}; or (b) promote the named copy by hand, with your "
+            "reason, and the agent carries none of the old scores: "
+            + _by_hand(name, concept, layer, alpha) + pinned)
 
 
 def promotion_repair(name: str, concept: str, layer, alpha,

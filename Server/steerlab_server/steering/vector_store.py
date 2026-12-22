@@ -65,6 +65,18 @@ class SteeringVectorSidecar:
     extractionDate: str
     schemaVersion: int = 2
     revision: str | None = None
+    # The commit the model's files were actually read from. ``revision`` is the
+    # name the load was given, which may be a branch that has since moved; this
+    # is the snapshot that name stood for at the load. **Absent = not
+    # recorded**, never filled in later from what a branch names now. Outside
+    # every identity and digest: two vectors of one recipe may differ in it,
+    # which is what ``recipe_since_sweep`` reads it for. Pinned cross-engine
+    # contract: same JSON keys on the Swift ``SteeringVectorSidecar``.
+    resolvedRevision: str | None = None
+    # Present only where the tokenizer was read from ANOTHER commit than the
+    # model (a branch that moved between the two reads): the mark that no one
+    # commit describes this load.
+    resolvedTokenizerRevision: str | None = None
     # Which engine extracted these vectors (:data:`SUBSTRATE` here,
     # ``"swift-mlx"`` for the Mac app). Activations do not transfer across
     # engines, so injection paths refuse foreign-substrate artifacts; ``None``
@@ -373,6 +385,18 @@ class SteeringVectorSidecar:
     def from_dict(cls, d: dict) -> "SteeringVectorSidecar":
         known = {f for f in cls.__dataclass_fields__}  # type: ignore[attr-defined]
         return cls(**{k: v for k, v in d.items() if k in known})
+
+
+def stamp_loaded_snapshot(sidecar: SteeringVectorSidecar, model) -> SteeringVectorSidecar:
+    """Record on ``sidecar`` which snapshot ``model`` was loaded from
+    (``SteeredModel.resolved_revision``). Writes nothing where the load did
+    not say."""
+    commit = getattr(model, "resolved_revision", None)
+    tokenizer = getattr(model, "resolved_tokenizer_revision", None)
+    sidecar.resolvedRevision = commit
+    sidecar.resolvedTokenizerRevision = (
+        tokenizer if commit and tokenizer and tokenizer != commit else None)
+    return sidecar
 
 
 def _rendering_block(rendering) -> dict | None:

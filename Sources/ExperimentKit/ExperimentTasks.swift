@@ -740,6 +740,7 @@ public enum ExperimentTasks {
             throw ExperimentError(reason: refusal)
         }
         let neutral = try neutralTexts(for: manifest)
+        let snapshot = await SteeredContainerLoader.resolvedRevision(of: container)
         for ref in manifest.concepts where ref.options.method.isPaired {
             if await cancel.observed(at: "extraction of '\(ref.name)'") {
                 return results
@@ -758,7 +759,7 @@ public enum ExperimentTasks {
                 try saveVectorSidecar(
                     manifest: manifest, ref: ref,
                     stimulusSetHash: stimuli.hash, extraction: extraction,
-                    to: runDirectory)
+                    resolvedRevision: snapshot, to: runDirectory)
             }
             results[ref.name] = ConceptExtraction(result: extraction, stimuli: stimuli)
         }
@@ -793,13 +794,13 @@ public enum ExperimentTasks {
                     manifest: manifest, ref: ref,
                     stimulusSetHash: ref.stimulusSetHash, extraction: extraction,
                     designatedReference: ["name": pin.name, "hash": pin.hash],
-                    to: runDirectory)
+                    resolvedRevision: snapshot, to: runDirectory)
             }
             results[ref.name] = ConceptExtraction(result: extraction, stimuli: stimuli)
         }
         let grandMean = try await extractGrandMeanConcepts(
             manifest: manifest, container: container, neutralTexts: neutral,
-            into: runDirectory, cancel: cancel)
+            resolvedRevision: snapshot, into: runDirectory, cancel: cancel)
         results.merge(grandMean) { _, new in new }
         return results
     }
@@ -808,7 +809,8 @@ public enum ExperimentTasks {
         manifest: ExperimentManifest, ref: ExperimentManifest.ConceptRef,
         stimulusSetHash: String, extraction: ExtractionResult,
         grandMeanPopulation: [String: String]? = nil,
-        designatedReference: [String: String]? = nil, to runDirectory: URL
+        designatedReference: [String: String]? = nil,
+        resolvedRevision: String?, to runDirectory: URL
     ) throws {
         let normSource =
             extraction.residualNormSource == "neutral-corpus"
@@ -828,6 +830,7 @@ public enum ExperimentTasks {
             // legacy 12-char prefix embedded in normSource stays for
             // display compatibility but proves nothing).
             neutralCorpusHash: manifest.neutralCorpusHash)
+        sidecar.resolvedRevision = resolvedRevision
         sidecar.grandMeanPopulation = grandMeanPopulation
         sidecar.designatedReference = designatedReference
         // Stamp the canonical full-recipe identity from the sidecar's own
@@ -855,7 +858,7 @@ public enum ExperimentTasks {
     /// defines it (server `_extract_grand_mean_bundles` twin).
     private static func extractGrandMeanConcepts(
         manifest: ExperimentManifest, container: ModelContainer,
-        neutralTexts: [String]?, into runDirectory: URL?,
+        neutralTexts: [String]?, resolvedRevision: String?, into runDirectory: URL?,
         cancel: CancelPoller = CancelPoller(nil)
     ) async throws -> [String: ConceptExtraction] {
         let refs = manifest.concepts.filter { $0.options.method.isGrandMean }
@@ -948,7 +951,7 @@ public enum ExperimentTasks {
                         manifest: manifest, ref: ref,
                         stimulusSetHash: liveHashes[ref.name] ?? ref.stimulusSetHash,
                         extraction: result, grandMeanPopulation: liveHashes,
-                        to: runDirectory)
+                        resolvedRevision: resolvedRevision, to: runDirectory)
                 }
                 results[ref.name] = ConceptExtraction(result: result, stimuli: nil)
             }

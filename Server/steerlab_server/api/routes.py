@@ -1388,7 +1388,8 @@ def build_router(state: ServiceState) -> APIRouter:
         from ..steering.reading_position import from_label
         from ..steering.stimulus_set import StimulusSet, load_texts
         from ..steering.vector_math import ExtractionMethod
-        from ..steering.vector_store import SteeringVectorSidecar, save
+        from ..steering.vector_store import (
+            SteeringVectorSidecar, save, stamp_loaded_snapshot)
 
         def work(job):
             stimuli = StimulusSet.from_directory(body.conceptDirectory)
@@ -1409,6 +1410,7 @@ def build_router(state: ServiceState) -> APIRouter:
                     residual_norm_per_layer=result.residual_norm_per_layer,
                     residual_norm_source=result.residual_norm_source,
                     residual_norm_convention=result.residual_norm_convention)
+                stamp_loaded_snapshot(sidecar, model)
                 save(result.vectors, sidecar, run_dir, name,
                      neutral_mean_per_layer=result.neutral_mean_per_layer)
             job.log(f"extracted {result.vectors.layer_count} layers → {run_dir}")
@@ -3182,7 +3184,8 @@ def build_router(state: ServiceState) -> APIRouter:
         from ..steering.extractor import ExtractionOptions, extract
         from ..steering.stimulus_set import StimulusSet
         from ..steering.vector_math import ExtractionMethod
-        from ..steering.vector_store import SteeringVectorSidecar, save as save_vec
+        from ..steering.vector_store import (
+            SteeringVectorSidecar, save as save_vec, stamp_loaded_snapshot)
 
         body = body or {}
         try:
@@ -3278,6 +3281,7 @@ def build_router(state: ServiceState) -> APIRouter:
                     # extraction writes.
                     sidecar.designatedReference = {"name": reference,
                                                    "hash": reference_hash}
+                stamp_loaded_snapshot(sidecar, model)
                 save_vec(result.vectors, sidecar, run_dir, name)
             job.log(f"built {result.vectors.layer_count}-layer {method.value} vector "
                     + (f"(− reference '{reference}') " if reference else "")
@@ -3331,6 +3335,7 @@ def build_router(state: ServiceState) -> APIRouter:
             SteeringVectorSidecar,
             save as save_vec,
             stamp_grand_mean_provenance,
+            stamp_loaded_snapshot,
         )
 
         corpus_concepts = body.get("concepts")  # None = all
@@ -3381,6 +3386,7 @@ def build_router(state: ServiceState) -> APIRouter:
                     # stamp the stronger concept→file-hash identity consumed
                     # by both engines' recipe firewall.
                     stamp_grand_mean_provenance(sidecar, hashes)
+                    stamp_loaded_snapshot(sidecar, model)
                     save_vec(vectors, sidecar, run_dir, concept)
             job.log(f"built {len(result.per_concept)} grand-mean vectors "
                     f"({result.included} stories pooled at {reading.label}, "

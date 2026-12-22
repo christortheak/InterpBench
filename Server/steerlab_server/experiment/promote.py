@@ -1069,14 +1069,18 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     # The sweep measured one recipe's vector. Asked here, where every route to
     # an agent ends, so the routes cannot disagree.
     rests_on = (selection or {}).get("sweepRun") or failure_sweep_run
-    since = recipe_since_sweep.compare(manifest, concept, rests_on, root)
+    since = recipe_since_sweep.compare(manifest, concept, rests_on, root, pins=pins)
     recipe_changed = since.outcome == recipe_since_sweep.DIFFERENT
     notes: list[str] = []
     if recipe_changed and not manual_override:
+        named = pins.vector_artifact_id if pins is not None else None
         raise PromoteError(
             recipe_since_sweep.promotion_refusal(concept, rests_on, since),
             gate=lifecycle_gates.PROMOTION_EVIDENCE,
-            repair=recipe_since_sweep.promotion_repair(
+            repair=recipe_since_sweep.named_copy_repair(
+                name, concept, layer, alpha, rests_on, named,
+                recipe_since_sweep.compare(manifest, concept, rests_on, root))
+            if named is not None else recipe_since_sweep.promotion_repair(
                 name, concept, layer, alpha,
                 recipe_since_sweep.needs_extraction(manifest, concept, rests_on, root)))
     if since.outcome == recipe_since_sweep.CANNOT_TELL:
@@ -1123,7 +1127,15 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     except PromoteError as refusal:
         held_back, answers_stamp = refusal, {}
     artifact, recipe_identity_hash = _matching_vector_artifact(
-        manifest, ref, root, pins=pins, sweep_run=rests_on)
+        manifest, ref, root, pins=pins, sweep_run=rests_on, since=since.outcome)
+    if since.outcome == recipe_since_sweep.SAME and rests_on \
+            and not ref.options.method.is_pinned_artifact \
+            and recipe_since_sweep.kept_vector(os.path.join(
+                paths.runs_directory(root), rests_on), concept) is None:
+        notes.append(recipe_since_sweep.unchecked_vector_note(
+            concept, rests_on, os.path.relpath(
+                artifact.id, paths.project_root() if root is None else root)))
+        log(f"⚠︎ {notes[-1]}")
     artifact_hash = _artifact_content_hash(artifact)
     if pins is not None and pins.vector_artifact_hash is not None:
         # An expected hash with NO computable actual hash must refuse.
@@ -2049,9 +2061,43 @@ def _equal_to_the_pinned_source(ref, artifact, root) -> str | None:
     return None
 
 
+def _the_sweeps_own(ref, required: dict, matches: list, considered: list,
+                    sweep_run: str | None, since: str | None):
+    """The vector the sweep run ``sweep_run`` scored, and the identity it
+    carries, for a concept whose recipe builds its direction; else None.
+
+    The newest of several copies of one recipe is not always the one the
+    sweep scored: a branch can have moved between them. ``since`` is what
+    :func:`recipe_since_sweep.compare` answered. :data:`~recipe_since_sweep.SAME`
+    makes the sweep's own vector the study's, also where the two spell the
+    model revision differently (a sweep on ``main``, then the commit it was).
+    :data:`~recipe_since_sweep.CANNOT_TELL` prefers it to another copy, and
+    then says the identity it has, not the study's. Swift twin:
+    ``AgentPromotion.theSweepsOwn``."""
+    if since not in (recipe_since_sweep.SAME, recipe_since_sweep.CANNOT_TELL):
+        return None
+    for v, sidecar in considered:
+        if os.path.basename(v.runDirectory) != sweep_run or v.name != ref.name:
+            continue
+        if any(v is match for match in matches):
+            return v, recipe_identity.identity_hash(required)
+        components, _ = recipe_identity.candidate_identity(sidecar)
+        if components is None or recipe_identity.diff_fields(
+                {**required, "revision": None}, {**components, "revision": None}):
+            return None
+        own = recipe_identity.identity_hash(components)
+        if sidecar.get("recipeIdentityHash") not in (None, own):
+            return None
+        if since == recipe_since_sweep.SAME:
+            return v, recipe_identity.identity_hash(required)
+        return (v, own) if matches else None
+    return None
+
+
 def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
                               pins: PromotionPins | None = None,
-                              sweep_run: str | None = None):
+                              sweep_run: str | None = None,
+                              since: str | None = None):
     """Newest persisted vector artifact matching the experiment's FULL recipe
     identity (:mod:`recipe_identity` — the pinned cross-engine canonical form
     covering concept, model, revision, method, stimulus hash, reading
@@ -2070,7 +2116,9 @@ def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
     For a concept pinned to an artifact the identity says only that it is
     pinned, not to what. Its candidates must also record the pin's own source
     (:func:`_of_the_pinned_source`), and the copy inside ``sweep_run``, the
-    run the promotion rests on, is preferred to a newer one.
+    run the promotion rests on, is preferred to a newer one. For every other
+    concept that copy is taken as :func:`_the_sweeps_own` says, given what the
+    comparison with the sweep answered (``since``).
     """
     try:
         required = recipe_identity.required_identity(manifest, ref)
@@ -2080,6 +2128,7 @@ def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
 
     root_dir = paths.project_root() if root is None else root
     matches = []
+    considered = []  # every candidate with its sidecar, whatever its identity
     unprovable: list[tuple[str, list[str]]] = []
     # Per-candidate ACTIONABLE refusal detail: (artifact id, the differing
     # canonical fields with both values) — never a bare "different identity"
@@ -2119,6 +2168,7 @@ def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
                 sidecar = json.load(handle)
         except (OSError, ValueError):
             continue
+        considered.append((v, sidecar))
         stamped = sidecar.get("recipeIdentityHash")
         if stamped is not None:
             if stamped == required_hash:
@@ -2160,6 +2210,11 @@ def _matching_vector_artifact(manifest: Manifest, ref, root: str | None,
             repair=("steerlab-server experiment extract <name>, then re-plan "
                     "the promotion against the artifact that extraction "
                     "wrote"))
+
+    if not ref.options.method.is_pinned_artifact:
+        own = _the_sweeps_own(ref, required, matches, considered, sweep_run, since)
+        if own is not None:
+            return own
 
     # Every match above carries the SAME identity hash, i.e. the same recipe
     # — so "newest wins" here is a freshness tie-break among interchangeable

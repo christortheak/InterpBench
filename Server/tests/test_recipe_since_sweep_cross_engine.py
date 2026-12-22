@@ -1,5 +1,5 @@
 """Both engines answer alike: whether a recipe is still the sweep's, and which
-copy of a pinned artifact a promotion uses. The cases are
+copy of a vector a promotion uses. The cases are
 ``Tests/Fixtures/cross-engine/recipe-since-sweep.json``; the Swift twin is
 ``RecipeSinceSweepCrossEngineTests``."""
 from __future__ import annotations
@@ -39,6 +39,32 @@ def test_the_comparison(tmp_path, case):
     assert found == since.Comparison(
         case["expect"]["outcome"], tuple(case["expect"].get("differences", ())),
         case["expect"].get("reason"))
+
+
+@pytest.mark.parametrize("case", CONTRACT["movedRevision"], ids=lambda c: c["label"])
+def test_a_revision_that_is_a_name(tmp_path, case):
+    root = str(tmp_path)
+    _write(root, RUN, "experiment.json", case["inTheSweep"])
+    for candidate in case["candidates"]:
+        _write(root, candidate["run"], "fear.json",
+               {**candidate["sidecar"], "substrate": SUBSTRATE})
+        _write(root, candidate["run"], "fear.safetensors", "not tensors")
+    study = Manifest.from_dict(case["now"])
+    found = since.compare(study, "fear", RUN, root)
+    assert found == since.Comparison(
+        case["expect"]["outcome"], tuple(case["expect"].get("differences", ())),
+        case["expect"].get("reason"))
+
+    def match():
+        artifact, identity = promote_mod._matching_vector_artifact(
+            study, study.concepts[0], root, sweep_run=RUN, since=found.outcome)
+        return os.path.basename(artifact.runDirectory), identity
+
+    if case["chosen"] is None:
+        with pytest.raises(promote_mod.PromoteError):
+            match()
+    else:
+        assert match() == (case["chosen"], case["recipeIdentityHash"])
 
 
 @pytest.mark.parametrize("case", CONTRACT["pinnedSource"], ids=lambda c: c["label"])

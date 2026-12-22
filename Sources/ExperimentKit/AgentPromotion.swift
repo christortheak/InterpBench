@@ -354,14 +354,22 @@ public enum AgentPromotion {
         // `promote._mint`.
         let restsOn = selection?.sweepRun ?? failureSweepRun
         var recipeChanged: String?
-        switch RecipeSinceSweep.compare(manifest: manifest, concept: concept, sweepRun: restsOn) {
+        let since = RecipeSinceSweep.compare(
+            manifest: manifest, concept: concept, sweepRun: restsOn,
+            named: pins?.vectorArtifactID)
+        switch since {
         case .same: break
         case .different(let differences):
             guard cell != nil else {
                 throw ExperimentError.refusing(
                     .promotionEvidence,
                     RecipeSinceSweep.promotionRefusal(concept, restsOn ?? "", differences),
-                    repair: RecipeSinceSweep.promotionRepair(
+                    repair: pins?.vectorArtifactID != nil
+                        ? RecipeSinceSweep.namedCopyRepair(
+                            manifest, concept,
+                            unnamed: RecipeSinceSweep.compare(
+                                manifest: manifest, concept: concept, sweepRun: restsOn))
+                        : RecipeSinceSweep.promotionRepair(
                         manifest, concept, layer: layer, alpha: alpha,
                         extractFirst: RecipeSinceSweep.needsExtraction(
                             manifest, concept, sweepRun: restsOn)))
@@ -408,8 +416,17 @@ public enum AgentPromotion {
 
         let match = try matchingVectorArtifact(
             manifest: manifest, ref: ref, experimentName: experimentName,
-            pinnedArtifactID: pins?.vectorArtifactID, sweepRun: restsOn)
+            pinnedArtifactID: pins?.vectorArtifactID, sweepRun: restsOn, since: since)
         let artifact = match.artifact
+        if since == .same, let restsOn, ref.options.method != .pinnedArtifact,
+            RecipeSinceSweep.keptVector(
+                ExperimentStore.runsDirectory.appending(component: restsOn), concept) == nil
+        {
+            let line = RecipeSinceSweep.uncheckedVectorNote(
+                concept, restsOn, ArtifactIdentity.workspaceRelative(artifact.id))
+            log("⚠︎ \(line)")
+            note(line)
+        }
         let artifactHash = artifactContentHash(artifact)
         if let pins, let expected = pins.vectorArtifactHash {
             // An expected hash with NO computable actual hash must refuse.
@@ -1678,6 +1695,48 @@ public enum AgentPromotion {
         return nil
     }
 
+    /// The vector the sweep run `sweepRun` scored, and the identity it
+    /// carries, for a concept whose recipe builds its direction; else nil.
+    ///
+    /// The newest of several copies of one recipe is not always the one the
+    /// sweep scored: a branch can have moved between them. `since` is what
+    /// `RecipeSinceSweep.compare` answered. `.same` makes the sweep's own
+    /// vector the study's, also where the two spell the model revision
+    /// differently (a sweep on `main`, then the commit it was). `.cannotTell`
+    /// prefers it to another copy, and then says the identity it has, not the
+    /// study's. Server twin: `promote._the_sweeps_own`.
+    private static func theSweepsOwn(
+        ref: ExperimentManifest.ConceptRef, required: RecipeIdentity.Components,
+        matches: [VectorArtifact], considered: [VectorArtifact],
+        sweepRun: String?, since: RecipeSinceSweep.Comparison?
+    ) -> (artifact: VectorArtifact, recipeIdentityHash: String)? {
+        let same: Bool
+        switch since {
+        case .same?: same = true
+        case .cannotTell?: same = false
+        default: return nil
+        }
+        guard
+            let own = considered.first(where: {
+                $0.directory.lastPathComponent == sweepRun && $0.name == ref.name
+            })
+        else { return nil }
+        if matches.contains(where: { $0.id == own.id }) {
+            return (own, RecipeIdentity.hash(required))
+        }
+        guard let recorded = RecipeIdentity.candidate(sidecar: own.sidecar).components else {
+            return nil
+        }
+        var (a, b) = (required, recorded)
+        a.revision = nil
+        b.revision = nil
+        guard RecipeIdentity.diffFields(manifest: a, artifact: b).isEmpty else { return nil }
+        let hash = RecipeIdentity.hash(recorded)
+        guard (own.sidecar.recipeIdentityHash ?? hash) == hash else { return nil }
+        if same { return (own, RecipeIdentity.hash(required)) }
+        return matches.isEmpty ? nil : (own, hash)
+    }
+
     /// Newest persisted vector artifact matching the experiment's FULL
     /// recipe identity (`RecipeIdentity` — the pinned cross-engine canonical
     /// form covering concept, model, revision, method, stimulus hash,
@@ -1695,16 +1754,20 @@ public enum AgentPromotion {
     /// For a concept pinned to an artifact the identity says only that it is
     /// pinned, not to what. Its candidates must also record the pin's own
     /// source (`ofThePinnedSource`), and the copy inside `sweepRun`, the run
-    /// the promotion rests on, is preferred to a newer one.
+    /// the promotion rests on, is preferred to a newer one. For every other
+    /// concept that copy is taken as `theSweepsOwn` says, given what the
+    /// comparison with the sweep answered (`since`).
     static func matchingVectorArtifact(
         manifest: ExperimentManifest, ref: ExperimentManifest.ConceptRef,
         experimentName: String,
-        pinnedArtifactID: String? = nil, sweepRun: String? = nil
+        pinnedArtifactID: String? = nil, sweepRun: String? = nil,
+        since: RecipeSinceSweep.Comparison? = nil
     ) throws -> (artifact: VectorArtifact, recipeIdentityHash: String) {
         let required = try RecipeIdentity.required(manifest: manifest, ref: ref)
         let requiredHash = RecipeIdentity.hash(required)
 
         var matches: [VectorArtifact] = []
+        var considered: [VectorArtifact] = []  // every candidate, whatever its identity
         var unprovable: [(id: String, missing: [String])] = []
         // Per-candidate ACTIONABLE refusal detail: (artifact id, the
         // differing canonical fields with both values) — never a bare
@@ -1751,6 +1814,7 @@ public enum AgentPromotion {
             {
                 continue
             }
+            considered.append(artifact)
             if let stamped = sidecar.recipeIdentityHash {
                 if stamped == requiredHash {
                     matches.append(artifact)
@@ -1799,6 +1863,14 @@ public enum AgentPromotion {
                     + "substrate — it was moved, re-extracted under different "
                     + "options, or never existed",
                 repair: Self.extractThenPromoteRepair(experimentName, ref.name))
+        }
+
+        if ref.options.method != .pinnedArtifact,
+            let own = theSweepsOwn(
+                ref: ref, required: required, matches: matches, considered: considered,
+                sweepRun: sweepRun, since: since)
+        {
+            return own
         }
 
         // Every match above carries the SAME identity hash, i.e. the same

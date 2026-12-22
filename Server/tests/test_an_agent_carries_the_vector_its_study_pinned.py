@@ -203,16 +203,16 @@ def test_one_pinned_study_promotes_as_before(tmp_path, monkeypatch):
     assert w.injected(root, out["path"]) == w.swept_direction(root, run) == FIRST
 
 
-def test_a_derived_recipe_still_takes_its_newest_extraction(tmp_path, monkeypatch):
-    """A guard: no preference for the sweep's copy where the recipe builds
-    the direction."""
+def test_a_derived_recipe_carries_the_sweeps_own_vector_too(tmp_path, monkeypatch):
+    """Not the newest extraction: a branch can have moved between the two
+    (``test_a_moved_branch_is_not_the_model_a_sweep_measured``)."""
     root = str(tmp_path)
     w.patched(monkeypatch)
     w.study(root, "s")
-    w.sweep(root, "s")
-    newest = w.extract(root, "s")
+    run = w.sweep(root, "s")
+    w.extract(root, "s")
     out = _promote(root, "s")
-    assert out["variant"]["injections"][0]["vectorArtifactID"] == f"runs/{newest}/fear"
+    assert out["variant"]["injections"][0]["vectorArtifactID"] == f"runs/{run}/fear"
 
 
 def test_a_derived_recipes_agent_is_the_same_bytes_as_before(tmp_path, monkeypatch):

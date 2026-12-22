@@ -503,7 +503,8 @@ def _check_against_e217907a(tag, run_dir):
 def test_an_inline_sweep_that_does_not_reason_writes_what_it_wrote(
         tmp_path, monkeypatch):
     root = str(tmp_path)
-    _sweep_workspace(root, "inl", selection={"controls": {"matchedNormRandomMargin": 0.0}})
+    _sweep_workspace(root, "inl", revision="abc",  # as when the digests were taken
+                     selection={"controls": {"matchedNormRandomMargin": 0.0}})
     monkeypatch.setattr(_owner_vector_materialization, "extract_all",
                         lambda model, manifest, root: {"fear": _fake_bundle()})
     monkeypatch.setattr(_owner_generate, "generate", _fake_generate())
@@ -514,8 +515,9 @@ def test_an_inline_sweep_that_does_not_reason_writes_what_it_wrote(
 def test_an_inline_judged_sweep_that_does_not_reason_writes_what_it_wrote(
         tmp_path, monkeypatch):
     root = str(tmp_path)
-    _sweep_workspace(root, "inj", selection={"objective": {"metric": "judgeScore"},
-                                             "controls": {"matchedNormRandomMargin": 0.1}})
+    _sweep_workspace(root, "inj", revision="abc",
+                     selection={"objective": {"metric": "judgeScore"},
+                                "controls": {"matchedNormRandomMargin": 0.1}})
     _pin_judges(root, "inj")
     monkeypatch.setattr(_owner_vector_materialization, "extract_all",
                         lambda model, manifest, root: {"fear": _fake_bundle()})

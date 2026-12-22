@@ -5648,7 +5648,7 @@ public final class ConceptBuilder {
                 notes: recipeFamily == .pairedDifferencePCA
                     ? "Paired-difference PCA direction is norm-matched to the CAA mean-difference vector for direction-only comparison — OUR normalization, not the paper's."
                     : nil)
-            let sidecar = SteeringVectorSidecar(
+            var sidecar = SteeringVectorSidecar(
                 modelID: modelID,
                 revision: SteeredContainerLoader.cachedRevision(for: modelID),
                 concept: name,
@@ -5660,6 +5660,8 @@ public final class ConceptBuilder {
                 recipeMethod: recipe.method,
                 recipeHash: recipe.canonicalHash(),
                 recipeName: recipe.name)
+            sidecar.resolvedRevision =
+                await SteeredContainerLoader.resolvedRevision(of: container)
             let artifactName = "\(name)-\(host.selectedModel.family)"
             try SteeringVectorStore.save(
                 vectors: vectors, sidecar: sidecar, to: runDirectory, name: artifactName,
@@ -5779,6 +5781,8 @@ public final class ConceptBuilder {
             recipeHash: recipe.canonicalHash(),
             recipeName: recipe.name)
         sidecar.designatedReference = ["name": reference, "hash": referenceCorpus.hash]
+        sidecar.resolvedRevision =
+            await SteeredContainerLoader.resolvedRevision(of: container)
         let artifactName = "\(name)-\(host.selectedModel.family)"
         try SteeringVectorStore.save(
             vectors: extraction.vectors, sidecar: sidecar, to: runDirectory,
@@ -5874,7 +5878,7 @@ public final class ConceptBuilder {
                 neutralPCSelection: .none,
                 extractionRendering: extractionRendering,
                 notes: "Vector = mean(target concept build stories) - grand mean(selected build story rows). Validation/draft rows are saved in per-concept corpora but excluded from extraction. Concepts: \(selectedEmotionConceptDescription()). Topics: \(selectedEmotionTopicDescription()).")
-            let sidecar = SteeringVectorSidecar(
+            var sidecar = SteeringVectorSidecar(
                 modelID: modelID,
                 revision: SteeredContainerLoader.cachedRevision(for: modelID),
                 concept: target,
@@ -5898,6 +5902,8 @@ public final class ConceptBuilder {
                     ? Array(Set(extractionRows.map { normalizedTopic($0.topic) })).sorted()
                     : includedEmotionTopics.sorted(),
                 selectedSplits: ["build"])
+            sidecar.resolvedRevision =
+                await SteeredContainerLoader.resolvedRevision(of: container)
             let artifactName = "\(target)-\(host.selectedModel.family)"
             try SteeringVectorStore.save(
                 vectors: vectors, sidecar: sidecar, to: runDirectory, name: artifactName,

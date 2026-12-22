@@ -1,0 +1,417 @@
+"""A branch that moved is not the model a sweep measured.
+
+A draft may name its model revision as a branch. The loader records the name
+it was given, so a sweep on ``main``, a branch that then moved, and a later
+extraction on ``main`` left two vectors of one recipe, one name, and two
+models. Promotion took the newest and cited the sweep of the other, with no
+word said (review of 2026-12-22, B1). A vector now also records the commit its
+model was read from (``resolvedRevision``), the comparison with the sweep asks
+that (``recipe_since_sweep``), and the agent carries the vector the sweep
+scored.
+
+The real loader and extraction over two small local snapshots, offline
+(``moving_branch_workspace``); scripted replies.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+
+import pytest
+
+import moving_branch_workspace as moving
+import recipe_sweep_workspace as w
+from moving_branch_workspace import A, B, SHORT
+from steerlab_server import cli
+from steerlab_server.experiment import experiment_store as es
+from steerlab_server.experiment import paths
+from steerlab_server.experiment import promote as promote_mod
+from steerlab_server.experiment import recipe_since_sweep
+from steerlab_server.experiment.manifest_errors import ExperimentStoreError
+from steerlab_server.steering import model_loader
+
+from test_a_held_sweep_recommendation_is_not_used_automatically import (
+    _pin_task_prompts, _validated)
+
+EITHER = ("the study and sweep run '{run}' both name model revision 'main', and a branch "
+          "name, a tag, or a shortened commit cannot show which commit either vector was "
+          "built on")
+NOW_B, THEN_A = f"main at {B[:12]}…", f"main at {A[:12]}…"
+
+
+@pytest.fixture
+def study(tmp_path, monkeypatch):
+    def make(revision="main"):
+        branch = moving.Branch(tmp_path / "workspace", tmp_path / "hub", monkeypatch,
+                               revision=revision)
+        _pin_task_prompts(branch.root, "s")
+        return branch
+    return make
+
+
+def _card(branch, run):
+    with open(os.path.join(branch.root, "runs", run, "fear.json"), encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _edit_card(branch, run, **changes):
+    card = {**_card(branch, run), **changes}
+    with open(os.path.join(branch.root, "runs", run, "fear.json"), "w",
+              encoding="utf-8") as handle:
+        json.dump({k: v for k, v in card.items() if v is not None}, handle)
+
+
+def _promote(branch, **kwargs):
+    return promote_mod.promote("s", "fear", root=branch.root, log=w.quiet, **kwargs)
+
+
+def _refused(branch, **kwargs):
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        _promote(branch, **kwargs)
+    assert not _agents(branch)
+    assert refused.value.gate == "promotionEvidence"
+    return refused.value
+
+
+def _agents(branch):
+    return [n for n in os.listdir(os.path.join(branch.root, "runs")) if "variant" in n]
+
+
+def _direction(branch, run):
+    return w.swept_direction(branch.root, run)
+
+
+def _injected(branch, out):
+    return w.injected(branch.root, out["path"])
+
+
+def _carries_the_scored_vector(branch, out, run):
+    promotion = out["variant"]["promotion"]
+    assert out["variant"]["injections"][0]["vectorArtifactID"] == f"runs/{run}/fear"
+    assert _injected(branch, out) == _direction(branch, run)
+    assert promotion["promotedBy"] == "criterion" and promotion["metrics"]
+    assert promotion["sweepRun"] == run and "recipeChangedSinceSweep" not in promotion
+
+
+def _freeze_gates(branch):
+    """The gates that refuse the draft, and what they say."""
+    _validated(branch.root, "s")
+    with pytest.raises(ExperimentStoreError) as refused:
+        es.freeze("s", root=branch.root)
+    return refused.value.gates, str(refused.value)
+
+
+def _freezes(branch):
+    _validated(branch.root, "s")
+    frozen = es.freeze("s", root=branch.root)
+    assert frozen["status"] == "frozen" and "freezeForced" not in frozen
+
+
+# --- what a load records --------------------------------------------------------------
+
+
+def test_a_load_says_which_snapshot_it_read(study):
+    branch = study()
+    for asked, name, commit in (("main", "main", A), (SHORT, SHORT, A), (A, A, A),
+                                (B, B, B), (None, A, A)):
+        with branch.provider(moving.MODEL, asked) as model:
+            assert branch.loaded[-1] == commit
+            assert model.revision == name  # its meaning is unchanged
+            assert model.resolved_revision == commit
+            assert model.resolved_tokenizer_revision == commit
+
+
+def test_the_vector_records_the_commit_and_its_identity_does_not_move(study):
+    branch = study()
+    first = branch.sweep()
+    branch.point(B)
+    second = branch.extract()
+    assert branch.loaded == [A, B]
+    assert _direction(branch, first) != _direction(branch, second)
+    cards = _card(branch, first), _card(branch, second)
+    assert [c["revision"] for c in cards] == ["main", "main"]
+    assert [c["resolvedRevision"] for c in cards] == [A, B]
+    assert not any("resolvedTokenizerRevision" in c for c in cards)
+    assert cards[0]["recipeIdentityHash"] == cards[1]["recipeIdentityHash"]
+
+
+def test_a_branch_that_moves_during_the_load_is_recorded_as_two_commits(study, monkeypatch):
+    """The sweep completes; the vector says that no one commit describes it."""
+    branch = study()
+    real = model_loader._model_factory
+
+    def moved(*args, **kwargs):
+        branch.point(B)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(model_loader, "_model_factory", moved)
+    run = branch.sweep()
+    assert branch.loaded == [B]
+    card = _card(branch, run)
+    assert (card["resolvedRevision"], card["resolvedTokenizerRevision"]) == (B, A)
+    # Naming either commit afterwards does not make it the one the sweep ran on.
+    branch.pin(B)
+    monkeypatch.setattr(model_loader, "_model_factory", real)
+    branch.extract()
+    assert "is not known" in _promote(branch)["notes"][0]
+
+
+# --- the branch moved, and the study still names it -----------------------------------
+
+
+@pytest.fixture
+def moved(study):
+    branch = study()
+    run = branch.sweep()
+    branch.point(B)
+    return branch, run, branch.extract()
+
+
+def test_a_moved_branch_is_another_recipe(moved):
+    branch, run, _ = moved
+    refusal = _refused(branch)
+    line = (f"the recipe of 'fear' changed after sweep run '{run}', whose scores were "
+            f"earned by a different vector: revision (now: {NOW_B}, in the sweep: {THEN_A})")
+    assert line in str(refusal)
+    assert _freeze_gates(branch)[0] == ("revision", "selectionEvidence")
+    said, _ = recipe_since_sweep.freeze_selection(
+        "s", es.load_raw("s", branch.root), branch.root)
+    assert line in said
+
+
+def test_by_hand_the_moved_branchs_vector_carries_no_old_score(moved):
+    branch, run, new = moved
+    out = _promote(branch, cell=(2, 0.4), override_reason="a first look")
+    promotion = out["variant"]["promotion"]
+    assert "metrics" not in promotion and "control" not in promotion
+    assert f"revision (now: {NOW_B}, in the sweep: {THEN_A})" \
+        in promotion["recipeChangedSinceSweep"]
+    assert _injected(branch, out) == _direction(branch, new) != _direction(branch, run)
+
+
+def test_pinning_the_commit_the_sweep_ran_on_settles_it(moved):
+    """The scored direction, though a newer copy of the moved branch exists."""
+    branch, run, _ = moved
+    branch.pin(A)
+    out = _promote(branch)
+    assert "notes" not in out
+    _carries_the_scored_vector(branch, out, run)
+    _freezes(branch)
+
+
+@pytest.mark.parametrize("extracted", [False, True])
+def test_a_branch_that_did_not_move_is_the_same(study, extracted):
+    branch = study()
+    run = branch.sweep()
+    if extracted:
+        branch.extract()
+        assert branch.loaded == [A, A]
+    out = _promote(branch)
+    assert "notes" not in out
+    _carries_the_scored_vector(branch, out, run)
+
+
+@pytest.mark.parametrize("method", ["lat", "designatedReference", "emotionGrandMean"])
+def test_every_extraction_method_is_settled_alike(study, method):
+    branch = study()
+    folder = paths.concept_directory("fear", branch.root)
+    for concept, pole in (("fear", "positive"), ("joy", "negative")):
+        [source] = [n for n in os.listdir(folder) if n.startswith(pole)]
+        with open(os.path.join(folder, source), encoding="utf-8") as handle:
+            rows = handle.read()
+        stories = os.path.join(branch.root, "prompts", "emotions", concept)
+        os.makedirs(stories, exist_ok=True)
+        with open(os.path.join(stories, "stories.jsonl"), "w", encoding="utf-8") as handle:
+            handle.write(rows)
+    extra = {"lat": {}, "designatedReference": {"reference": "joy"},
+             "emotionGrandMean": {"corpus_concepts": ["joy"]}}[method]
+    es.attach("s", ["fear"], method=method, root=branch.root,
+              reading_position="last token", **extra)
+    run = branch.sweep()
+    same = branch.extract()
+    assert _card(branch, same)["extractionMethod"] == method
+    _carries_the_scored_vector(branch, _promote(branch), run)
+    branch.point(B)
+    branch.extract()
+    with pytest.raises(promote_mod.PromoteError, match="main at " + B[:12]):
+        _promote(branch, agent_name="again")
+
+
+# --- another spelling after the sweep -------------------------------------------------
+
+
+@pytest.mark.parametrize("extracted", [False, True])
+@pytest.mark.parametrize("pin", [A, SHORT], ids=["commit", "short commit"])
+def test_the_commit_the_branch_was_is_the_same(study, pin, extracted):
+    branch = study()
+    run = branch.sweep()
+    branch.point(B)
+    branch.pin(pin)
+    if extracted:
+        branch.extract()
+        assert branch.loaded == [A, A]
+    out = _promote(branch)
+    assert "notes" not in out
+    _carries_the_scored_vector(branch, out, run)
+    if pin == A:
+        _freezes(branch)
+
+
+def test_another_commit_is_another_recipe(study):
+    branch = study()
+    run = branch.sweep()
+    branch.pin(B)
+    new = branch.extract()
+    assert f"revision (now: {B[:12]}…, in the sweep: {A[:12]}…)" in str(_refused(branch))
+    gates, said = _freeze_gates(branch)
+    assert gates == ("selectionEvidence",) and A[:12] in said and B[:12] in said
+    out = _promote(branch, cell=(2, 0.4), override_reason="a first look")
+    assert "metrics" not in out["variant"]["promotion"]
+    assert _injected(branch, out) == _direction(branch, new) != _direction(branch, run)
+
+
+@pytest.mark.parametrize("revision", [SHORT, A], ids=["short pin", "full pin"])
+def test_a_pin_throughout_is_the_same(study, revision):
+    branch = study(revision)
+    run = branch.sweep()
+    branch.point(B)
+    branch.extract()
+    assert branch.loaded == [A, A]
+    assert _card(branch, run)["revision"] == revision
+    out = _promote(branch)
+    assert "notes" not in out
+    _carries_the_scored_vector(branch, out, run)
+
+
+@pytest.mark.parametrize("today", [A, B])
+def test_a_cleared_pin_is_settled_by_the_next_load(study, today):
+    """Clearing the pin says nothing about the weights; the next load pins the
+    commit it read, and that is compared."""
+    branch = study()
+    run = branch.sweep()
+    branch.point(today)
+    branch.pin(None)
+    branch.extract()
+    assert es.load_raw("s", branch.root)["modelRevision"] == today
+    if today == A:
+        out = _promote(branch)
+        assert "notes" not in out
+        _carries_the_scored_vector(branch, out, run)
+    else:
+        assert A[:12] in str(_refused(branch))
+
+
+# --- a vector from before the commit was recorded -------------------------------------
+
+
+@pytest.mark.parametrize("extracted", [False, True])
+def test_an_unrecorded_commit_cannot_be_told(study, extracted):
+    """A note, and still the vector the scores belong to, whatever was
+    extracted since."""
+    branch = study()
+    run = branch.sweep()
+    _edit_card(branch, run, resolvedRevision=None)
+    if extracted:
+        branch.point(B)
+        branch.extract()
+    out = _promote(branch)
+    [note] = out["notes"]
+    assert note == ("whether the recipe of 'fear' is still the one the sweep measured is not "
+                    "known: " + EITHER.format(run=run))
+    _carries_the_scored_vector(branch, out, run)
+
+
+def test_an_unrecorded_commit_then_another_pin_keeps_the_scored_vector(study):
+    """The certificate's identity is the carried vector's own: nothing shows
+    that it is the study's."""
+    branch = study()
+    run = branch.sweep()
+    _edit_card(branch, run, resolvedRevision=None)
+    branch.pin(B)
+    branch.extract()
+    out = _promote(branch)
+    assert "no vector of 'fear' in the run shows whether they are the same commit" \
+        in out["notes"][0]
+    _carries_the_scored_vector(branch, out, run)
+    assert out["variant"]["promotion"]["recipeIdentityHash"] \
+        == _card(branch, run)["recipeIdentityHash"]
+
+
+@pytest.mark.parametrize("revision", ["main", A])
+def test_a_run_that_kept_no_vector_is_said(study, revision):
+    branch = study(revision)
+    run = branch.sweep()
+    new = branch.extract()
+    for suffix in ("json", "safetensors"):
+        os.remove(os.path.join(branch.root, "runs", run, f"fear.{suffix}"))
+    out = _promote(branch)
+    [note] = out["notes"]
+    if revision == A:
+        assert note == (f"sweep run '{run}' holds no vector of 'fear', so the vector it "
+                        "scored could not be checked against the one this agent carries, "
+                        f"'runs/{new}/fear'")
+    else:
+        assert note.endswith(EITHER.format(run=run)
+                             + "; the run holds no vector of 'fear' to check")
+    assert _injected(branch, out) == _direction(branch, new)
+
+
+# --- a copy the promotion names -------------------------------------------------------
+
+
+def _pins(run, artifact=None):
+    return promote_mod.PromotionPins(sweep_run=run, vector_artifact_id=artifact)
+
+
+def test_a_named_copy_with_the_scored_numbers_is_accepted(study):
+    branch = study(A)
+    run = branch.sweep()
+    named = f"runs/{branch.extract()}/fear"
+    out = _promote(branch, pins=_pins(run, named))
+    assert out["variant"]["injections"][0]["vectorArtifactID"] == named
+    assert _injected(branch, out) == _direction(branch, run)
+    assert "notes" not in out and out["variant"]["promotion"]["metrics"]
+
+
+def test_a_named_copy_with_other_numbers_is_another_vector(study, capsys, monkeypatch):
+    """By content: this copy's sidecar says what the sweep's does. Both
+    printed ways forward run as printed."""
+    from steerlab_server.steering import vector_store
+    branch = study(A)
+    run = branch.sweep()
+    folder = os.path.join(branch.root, "runs", branch.extract())
+    vectors, card = vector_store.load(folder, "fear")
+    vectors.per_layer = [[-x for x in row] for row in vectors.per_layer]
+    vector_store.save(vectors, card, folder, "fear")
+    named = f"runs/{os.path.basename(folder)}/fear"
+    refusal = _refused(branch, pins=_pins(run, named))
+    assert "a different vector: vector tensors (now: " in str(refusal)
+    plain = f"steerlab-server experiment promote s fear --sweep-run {run}"
+    by_hand = ("steerlab-server experiment promote s fear --cell 2:0.4 --reason "
+               '"<why this strength, given the recipe changed>" '
+               f"--sweep-run {run} --expect-artifact {named}")
+    assert refusal.repair_action == (
+        "choose one: (a) promote without naming a copy, and the agent takes the vector the "
+        f"sweep scored: {plain}; or (b) promote the named copy by hand, with your reason, "
+        f"and the agent carries none of the old scores: {by_hand}")
+
+    monkeypatch.setenv("STEERLAB_ROOT", branch.root)
+    for command, scored in ((plain, True), (by_hand, False)):
+        before = set(_agents(branch))
+        assert cli.main(shlex.split(command)[1:] + ["--root", branch.root]) == 0
+        capsys.readouterr()
+        [new] = set(_agents(branch)) - before
+        path = os.path.join(branch.root, "runs", new, "s-fear-agent.json")
+        with open(path, encoding="utf-8") as handle:
+            promotion = json.load(handle)["promotion"]
+        sign = 1 if scored else -1
+        assert w.injected(branch.root, path) == [sign * x for x in _direction(branch, run)]
+        assert ("metrics" in promotion) == scored
+
+
+def test_a_named_copy_of_a_moved_branch_is_refused_with_both_commits(moved):
+    branch, run, new = moved
+    refusal = _refused(branch, pins=_pins(run, f"runs/{new}/fear"))
+    assert NOW_B in str(refusal) and THEN_A in str(refusal)
+    assert "sweep again" in refusal.repair_action

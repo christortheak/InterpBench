@@ -25,6 +25,9 @@ build left it, with no record of its files. ``handedOver``: study ``d``'s
 judged sweep of ``fear`` and ``calm`` is parked after ``fear`` is selected and
 one cell of ``calm`` is scored, resumed with no judge credential, and completed
 from its packets.
+``moved`` and ``still``: study ``s``, whose
+revision is ``main``, is swept and then extracted, through the real loader; in
+the first the branch moved in between (``moving_branch_workspace``).
 """
 from __future__ import annotations
 
@@ -251,7 +254,8 @@ def swept_direction(root, run, layer=2):
 
 def build(root, case, monkeypatch) -> dict:
     os.makedirs(root, exist_ok=True)
-    patched(monkeypatch)
+    if case not in ("moved", "still"):
+        patched(monkeypatch)
     if case == "pinned":
         study(root, "seed")
         first, second = source(root, "1", [1.0, 0.0]), source(root, "2", [0.0, 1.0])
@@ -291,6 +295,13 @@ def build(root, case, monkeypatch) -> dict:
         return {"sweepRun": os.path.basename(run), "other": ""}
     if case == "extract":
         return {"sweepRun": extract(root, "s"), "other": ""}
+    if case in ("moved", "still"):
+        import moving_branch_workspace as moving
+        branch = moving.Branch(root, root + "-hub", monkeypatch)
+        run = branch.sweep()
+        if case == "moved":
+            branch.point(moving.B)
+        return {"sweepRun": run, "other": f"runs/{branch.extract()}/fear"}
     if case == "again":
         return {"sweepRun": sweep(root, "s"), "other": ""}
     if case == "released":

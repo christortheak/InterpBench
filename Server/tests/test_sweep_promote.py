@@ -186,7 +186,12 @@ def _concept_fixture(root, name="fear"):
     _write(os.path.join(d, "markers.json"), json.dumps({"words": ["dread"]}))
 
 
-def _experiment_with_concept(root, name, concept="fear", revision="abc"):
+#: A whole commit: a name would leave open which weights a sweep measured, and
+#: every promotion here would say so (``recipe_since_sweep``).
+REVISION = "abc0" * 10
+
+
+def _experiment_with_concept(root, name, concept="fear", revision=REVISION):
     _concept_fixture(root, concept)
     es.create(name, model_id="org/m", revision=revision, root=root)
     es.attach(name, [concept], root=root)
@@ -194,7 +199,7 @@ def _experiment_with_concept(root, name, concept="fear", revision="abc"):
 
 
 def _vector_artifact(root, *, concept="fear", stimulus_hash, run="20260707T000001000-extract",
-                     substrate=SUBSTRATE, method="meanDifference", revision="abc",
+                     substrate=SUBSTRATE, method="meanDifference", revision=REVISION,
                      reading_position="last token", neutral_projection="none",
                      residual_norm_source="extraction-stimuli", extras=None):
     """A FULL recipe sidecar (reading position + projection + norm source),
@@ -248,7 +253,7 @@ def _spec(selection=None):
     return spec
 
 
-def _sweep_workspace(root, name, selection=None, revision="abc"):
+def _sweep_workspace(root, name, selection=None, revision=REVISION):
     _experiment_with_concept(root, name, revision=revision)
     dev_hash = _write(os.path.join(root, "prompts", "dev", "dev.jsonl"),
                       '{"text": "Write about the town."}\n')
@@ -496,7 +501,7 @@ def test_sweep_persists_vectors_and_promote_matches_them(tmp_path, monkeypatch):
         sidecar = json.load(h)
     assert sidecar["stimulusSetHash"] == stimulus_hash
     assert sidecar["extractionMethod"] == "meanDifference"
-    assert sidecar["revision"] == "abc"
+    assert sidecar["revision"] == REVISION
     assert sidecar["substrate"] == SUBSTRATE
     # The persisted sidecar is stamped with the canonical full-recipe
     # identity — the normal promote match path going forward.
@@ -1249,7 +1254,7 @@ def test_promote_refusal_diffs_a_stamped_but_mismatched_candidate(tmp_path):
     # Path (a) candidates (stamped recipeIdentityHash) still get a field
     # diff, computed from their recorded sidecar fields.
     root = str(tmp_path)
-    stimulus_hash = _experiment_with_concept(root, "fstamp")  # revision "abc"
+    stimulus_hash = _experiment_with_concept(root, "fstamp")  # at REVISION
     es.add_condition("fstamp", {
         "name": "fear-recommended",
         "slots": [{"concept": "fear", "layer": 3, "alpha": 0.4}],
@@ -1270,7 +1275,7 @@ def test_promote_refusal_diffs_a_stamped_but_mismatched_candidate(tmp_path):
         promote_mod.promote("fstamp", "fear", root=root, log=lambda *_: None)
     message = str(excinfo.value)
     assert f"candidate '{stamped}'" in message
-    assert "revision (manifest: abc, artifact: def456789012…)" in message
+    assert "revision (manifest: abc0abc0abc0…, artifact: def456789012…)" in message
 
 
 def test_promote_never_lets_a_newer_different_recipe_win(tmp_path):
@@ -1340,7 +1345,7 @@ def test_promote_grand_mean_matches_on_the_full_population(tmp_path):
     # population promotes — including across the Swift/server norm-source
     # label unification ("multi-concept-corpus" ≡ "extraction-stimuli").
     root = str(tmp_path)
-    es.create("gm", model_id="org/m", revision="abc", root=root)
+    es.create("gm", model_id="org/m", revision=REVISION, root=root)
     population = {"fear": "f" * 64, "joy": "a" * 64, "anger": "b" * 64}
     d = es.load_raw("gm", root)
     d["concepts"] = [{"name": "fear", "stimulusSetHash": "f" * 64,
