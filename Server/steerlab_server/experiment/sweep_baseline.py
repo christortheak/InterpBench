@@ -13,11 +13,17 @@ Where neither gives the whole baseline, the sweep generates one again and
 continues (a submitted job always completes), and the result carries
 :data:`REGENERATED_KEY`, so nobody reads its scores as one comparison.
 
+An earlier engine that RESUMES a sweep generates the baseline again and keeps
+no record of it. Cells it scored are found by what the run does hold (this
+module's own marks on the rows, or :func:`_earlier_resume`) and the result
+carries the same key, saying how many are known.
+
 A sweep that never parks writes none of this. The Mac engine has no twin: its
 sweep always starts in a new run directory (``ExperimentTasks.sweep``).
 """
 from __future__ import annotations
 
+import csv
 import json
 import os
 from dataclasses import dataclass, field
@@ -31,9 +37,15 @@ from . import sweep_evidence
 #: they do not know.
 REFERENCE_KIND = "baselineReference"
 
+#: The progress-journal row key (``true``) of a cell a resumed attempt scored
+#: against the sweep's :data:`REFERENCE_KIND` line. A cell after that line
+#: without it was scored by an engine that does not read the line.
+ROW_KEY = "scoredAgainstBaselineReference"
+
 #: The mark, on a recommendation and in ``config.json``'s notes: how many of
 #: the concept's cells were scored before and after the baseline was
-#: generated again.
+#: generated again, or by an attempt that did not record the one it used
+#: (:func:`regenerated_mark`).
 REGENERATED_KEY = "baselineRegeneratedAtResume"
 #: The recommendation key carrying the same facts as one sentence.
 REGENERATED_NOTE_KEY = "baselineRegeneratedAtResumeNote"
@@ -49,6 +61,13 @@ class Reference:
     replies: list
     battery_accuracy: float
     scored_before: dict = field(default_factory=dict)
+    #: Per concept, its cells known to have been scored by a resumed attempt
+    #: that kept no record of the baseline it used. A lower bound (0: a
+    #: resume is known, but not which cells it scored) unless ``exact``.
+    unrecorded: dict = field(default_factory=dict)
+    exact: bool = True
+    #: Read from an earlier engine's generation log, not from a journal line.
+    from_log: bool = False
 
 
 class NotRecoverable(ValueError):
@@ -68,6 +87,11 @@ def reference_entry(reference: Reference, dev_hash: str) -> dict:
              "replies": replies, "batteryAccuracy": reference.battery_accuracy}
     if reference.scored_before:
         entry["cellsScoredBefore"] = dict(reference.scored_before)
+    if reference.unrecorded:
+        entry["cellsUnrecorded"] = dict(reference.unrecorded)
+        entry["cellsUnrecordedExact"] = reference.exact
+    if reference.from_log:
+        entry["readFrom"] = sweep_evidence.DEV_GENERATIONS_FILE
     return entry
 
 
@@ -77,18 +101,36 @@ def recover(run_directory: str, rows: list, *, dev_hash: str,
     whether the journal already keeps it. Raises :class:`NotRecoverable`.
     ``reasons`` is whether the sweep's generations reason (their answers are
     then part of the record)."""
-    entry = _last_entry(run_directory)
+    entry, rows_before = _last_entry(run_directory)
     if entry is not None:
-        return _from_entry(entry, dev_hash, prompt_count, reasons), True
+        reference = _from_entry(entry, dev_hash, prompt_count, reasons)
+        # An engine that does not know the line resumed after it.
+        for concept, count in _cells([r for r in rows[rows_before:]
+                                      if r.get(ROW_KEY) is not True]).items():
+            reference.unrecorded[concept] = \
+                reference.unrecorded.get(concept, 0) + count
+        return reference, True
     return _from_generations(run_directory, rows, prompt_count, reasons), False
 
 
-def _last_entry(run_directory: str) -> dict | None:
-    found = None
+def _last_entry(run_directory: str) -> tuple[dict | None, int]:
+    """The last reference line, and how many rows were journaled before it."""
+    found, before, seen = None, 0, 0
     for entry in _lines(sweep_evidence.sweep_progress_path(run_directory)):
         if entry.get("kind") == REFERENCE_KIND:
-            found = entry
-    return found
+            found, before = entry, seen
+        elif entry.get("kind") == "row":
+            seen += 1
+    return found, before
+
+
+def _cells(rows: list) -> dict:
+    """How many steered cells each concept has among ``rows``."""
+    counts: dict = {}
+    for row in rows:
+        if isinstance(row.get("concept"), str) and not _is_baseline(row):
+            counts[row["concept"]] = counts.get(row["concept"], 0) + 1
+    return counts
 
 
 def _lines(path: str):
@@ -140,17 +182,23 @@ def _from_entry(entry: dict, dev_hash: str, prompt_count: int,
         pairs.append((reply["text"], reading))
     accuracy = entry.get("batteryAccuracy")
     before = entry.get("cellsScoredBefore", {})
-    if not _number(accuracy) or not isinstance(before, dict) or not all(
-            isinstance(n, int) and not isinstance(n, bool) for n in before.values()):
+    unrecorded = entry.get("cellsUnrecorded", {})
+    if not _number(accuracy) or not all(
+            isinstance(counts, dict) and all(
+                isinstance(n, int) and not isinstance(n, bool) for n in counts.values())
+            for counts in (before, unrecorded)):
         raise damaged
-    return Reference(pairs, float(accuracy), dict(before))
+    return Reference(pairs, float(accuracy), dict(before), dict(unrecorded),
+                     exact=entry.get("cellsUnrecordedExact") is not False,
+                     from_log="readFrom" in entry)
 
 
 def _from_generations(run_directory: str, rows: list, prompt_count: int,
                       reasons: bool) -> Reference:
     """The baseline from ``dev-generations.jsonl`` and the recorded baseline
-    row(s): every development prompt's whole reply, once, giving exactly the
-    text statistics and the answer count each row was written with."""
+    row: every development prompt's whole reply, once, giving exactly the
+    text statistics and the answer count the first row was written with (a
+    later concept's row may be a later attempt's: :func:`_earlier_resume`)."""
     from . import sweep_workflow as sw
     baseline_rows = [r for r in rows if _is_baseline(r)]
     if not baseline_rows:
@@ -175,16 +223,110 @@ def _from_generations(run_directory: str, rows: list, prompt_count: int,
     distinct = sum(scoring.distinct_bigram_ratio(t) for t, _ in pairs) / prompt_count
     words = sum(scoring.word_count(t) for t, _ in pairs) / prompt_count
     answered = sum(1 for _, r in pairs if r is not None and r.has_answer)
-    for row in baseline_rows:
-        if (row.get("distinct2") != distinct or row.get("words") != words
-                or not _number(row.get("batteryAccuracy"))
-                or row["batteryAccuracy"] != baseline_rows[0]["batteryAccuracy"]
-                or (reasons and row.get(sw.GENERATIONS_KEY) not in (None, "")
-                    and (row[sw.GENERATIONS_KEY], row.get(sw.ANSWERED_KEY))
-                    != (prompt_count, answered))):
-            raise NotRecoverable("its recorded replies do not match its "
-                                 "recorded scores")
-    return Reference(pairs, float(baseline_rows[0]["batteryAccuracy"]))
+    accuracy = baseline_rows[0].get("batteryAccuracy")
+
+    def matches(row) -> bool:
+        return (row.get("distinct2") == distinct and row.get("words") == words
+                and row.get("batteryAccuracy") == accuracy
+                and (not reasons or row.get(sw.GENERATIONS_KEY) in (None, "")
+                     or (row[sw.GENERATIONS_KEY], row.get(sw.ANSWERED_KEY))
+                     == (prompt_count, answered)))
+
+    if not _number(accuracy) or not matches(baseline_rows[0]):
+        raise NotRecoverable("its recorded replies do not match its "
+                             "recorded scores")
+
+    def compared(row) -> bool:
+        """Whether a row agrees with having been written against this
+        baseline (one that agrees may still have been written against
+        another with the same statistics)."""
+        return matches(row) if _is_baseline(row) else _compared_with(
+            row, distinct, words, answered if reasons else None)
+
+    unrecorded, exact = _earlier_resume(run_directory, rows, compared)
+    return Reference(pairs, float(accuracy), unrecorded=unrecorded, exact=exact,
+                     from_log=True)
+
+
+def _compared_with(row: dict, distinct: float, words: float, answered) -> bool:
+    """Whether what a cell's row records about its baseline (its distinct-2
+    ratio, its length flag, and how many pairs were judged) is what this
+    baseline gives. A value the row does not hold says nothing."""
+    from . import sweep_selection as sel, sweep_workflow as sw
+    if _number(row.get("distinct2")) and "distinct2Ratio" in row:
+        ratio = sel.distinct2_ratio(row["distinct2"], distinct)
+        if row["distinct2Ratio"] != ("" if ratio is None else ratio):
+            return False
+    if _number(row.get("words")) and isinstance(row.get("lengthInflated"), bool):
+        if row["lengthInflated"] is not sel.length_inflated(row["words"], words):
+            return False
+    pairs = row.get(sw.JUDGE_SCORED_PAIRS_KEY)
+    return answered is None or pairs in (None, "") or pairs == answered
+
+
+def _object(path: str) -> dict:
+    """A JSON file's object; empty when it is missing or cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            value = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _earlier_resume(run_directory: str, rows: list, compared) -> tuple[dict, bool]:
+    """``(cells per concept, exact)`` an earlier engine scored after a resume
+    of its own, from what such a run holds:
+
+    - ``run-status.json``, written at a job's FIRST park and left as it is by
+      later ones, counts the rows of the first attempt;
+    - ``sweep.csv``, written by a cancel, and ``config.json``'s generation-drift
+      entries, written only by a resume, each count the rows before SOME
+      resume;
+    - a row whose own comparison columns another baseline gave (``compared``)
+      is certainly later than one.
+
+    Only the first gives the exact count; with the others there may be more,
+    so every concept with a cell is named, with 0 where none is known. Empty
+    when the run holds none of these, which does not prove that there was no
+    resume: a park outside a job leaves only the last."""
+    from . import sweep_workflow as sw
+
+    def placed(count) -> bool:
+        # A park before any row was written left no cell on another baseline.
+        return (isinstance(count, int) and not isinstance(count, bool)
+                and 0 < count <= len(rows))
+
+    first, some, resumed = None, len(rows), False
+    status = _object(os.path.join(run_directory, "run-status.json"))
+    if (status.get("stage") == "sweep" and status.get("status") == "checkpointed"
+            and placed(status.get("itemsWritten"))):
+        first = status["itemsWritten"]
+    try:
+        with open(os.path.join(run_directory, "sweep.csv"), encoding="utf-8",
+                  newline="") as handle:
+            count = sum(1 for _ in csv.DictReader(handle))
+        if placed(count):
+            some = count
+    except (OSError, ValueError, csv.Error):
+        pass
+    notes = _object(os.path.join(run_directory, "config.json")).get("notes")
+    drift = notes.get(sw.GENERATION_DRIFT_KEY) if isinstance(notes, dict) else None
+    if isinstance(drift, list) and drift:
+        # The first entry that names cells names every one written by then.
+        named = next((e["cellsUnderPrevious"] for e in drift if isinstance(e, dict)
+                      and isinstance(e.get("cellsUnderPrevious"), list)), None)
+        if named is not None and placed(len(named)):
+            some = min(some, len(named))
+        elif named is None:
+            resumed = True
+    some = min(some, next((i for i, row in enumerate(rows) if not compared(row)),
+                          len(rows)))
+    if first is not None and first <= some:
+        return _cells(rows[first:]), True
+    if some == len(rows) and not resumed:
+        return {}, True
+    return {**dict.fromkeys(_cells(rows), 0), **_cells(rows[some:])}, False
 
 
 def _is_baseline(row) -> bool:
@@ -245,19 +387,60 @@ def regenerated_note(before: int, after: int) -> str:
         "on one comparison.")
 
 
+def _unrecorded_note(mark: dict) -> str:
+    count = mark[UNRECORDED_KEY]
+    known = (str(count) if not mark.get(LOWER_BOUND_KEY)
+             else f"at least {count}" if count
+             else "an unknown number (possibly none)")
+    scored = ("cell(s) were scored by a resumed attempt that did not record the "
+              "baseline replies it used")
+    if "cellsBefore" in mark:
+        return f" Besides these, {known} of its {scored}."
+    return (f"This sweep was resumed more than once, and {known} of this "
+            f"concept's {mark['cellsScored']} {scored}. Cells scored since then "
+            "were compared with the recorded baseline, so the judge scores may "
+            "not all rest on one comparison.")
+
+
+#: The mark's keys where cells were scored by an attempt that kept no record
+#: of its baseline: how many are known, whether there may be more, and the
+#: concept's cells in all.
+UNRECORDED_KEY = "cellsWithUnrecordedBaseline"
+LOWER_BOUND_KEY = "countIsLowerBound"
+
+
+def mark_note(mark: dict) -> str:
+    """``mark`` as the sentence(s) a recommendation carries."""
+    said = (regenerated_note(mark["cellsBefore"], mark["cellsAfter"])
+            if "cellsBefore" in mark else "")
+    return said + (_unrecorded_note(mark) if UNRECORDED_KEY in mark else "")
+
+
 def regenerated_mark(reference: Reference | None, rows: list, concept, *,
                      controlled: bool) -> dict | None:
-    """``{"cellsBefore", "cellsAfter"}`` for a concept whose baseline was
-    generated again under it, else None. A concept whose every cell was
-    scored before the resume, with no control to score after it
-    (``controlled``), was scored against one baseline."""
-    if reference is None or concept not in reference.scored_before:
+    """The mark of a concept whose cells do not all rest on one recorded
+    baseline, else None: ``cellsBefore`` and ``cellsAfter`` the baseline was
+    generated again here, or :data:`UNRECORDED_KEY` for cells an earlier
+    resume scored against one it did not record (both, where both happened).
+
+    A concept whose every cell is on one side, with no control still to score
+    on the other (``controlled``), was scored against one baseline."""
+    if reference is None:
         return None
-    before = reference.scored_before[concept]
-    after = scored_cells(rows, concept) - before
-    if after <= 0 and not controlled:
+    total = scored_cells(rows, concept)
+    before = reference.scored_before.get(concept)
+    unrecorded = reference.unrecorded.get(concept)
+    mark = {}
+    if unrecorded is not None and (total > unrecorded or controlled):
+        mark = {UNRECORDED_KEY: unrecorded, "cellsScored": total}
+        if not reference.exact:
+            mark[LOWER_BOUND_KEY] = True
+    if before is None or (before == 0 and mark):
+        return mark or None
+    after = total - before - (unrecorded or 0)
+    if after <= 0 and not controlled and not mark:
         return None
-    return {"cellsBefore": before, "cellsAfter": max(after, 0)}
+    return {"cellsBefore": before, "cellsAfter": max(after, 0), **mark}
 
 
 def with_mark(recommendation, mark: dict | None):
@@ -265,7 +448,7 @@ def with_mark(recommendation, mark: dict | None):
     ``mark``; unchanged when there is none or it already carries it."""
     if mark is None:
         return recommendation
-    note = regenerated_note(mark["cellsBefore"], mark["cellsAfter"])
+    note = mark_note(mark)
     if isinstance(recommendation, dict):
         return {**recommendation, REGENERATED_KEY: mark, REGENERATED_NOTE_KEY: note}
     if isinstance(recommendation, str) and note not in recommendation:
@@ -286,8 +469,7 @@ def stamp_notes(run_directory: str, marks: dict) -> None:
         notes = config.setdefault("notes", {})
         # Kept beside any concept an earlier resume of this run marked.
         notes[REGENERATED_KEY] = {**notes.get(REGENERATED_KEY, {}), **{
-            concept: {**mark, "note": regenerated_note(mark["cellsBefore"],
-                                                       mark["cellsAfter"])}
+            concept: {**mark, "note": mark_note(mark)}
             for concept, mark in marks.items()}}
         with open(tmp, "w", encoding="utf-8") as handle:
             json.dump(config, handle, indent=2, sort_keys=True)

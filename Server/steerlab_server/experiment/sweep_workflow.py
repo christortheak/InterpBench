@@ -381,7 +381,17 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                     run_directory, resumed_rows, dev_hash=dev.hash,
                     prompt_count=len(dev.texts), reasons=answers is not None)
                 _log("resume: the remaining cells are scored against the "
-                     "baseline replies recorded before the checkpoint")
+                     + ("baseline replies in this run's generation log "
+                        f"({sweep_evidence.DEV_GENERATIONS_FILE}); cells an "
+                        "earlier build scored after a resume of its own, if "
+                        "any, may have used another baseline"
+                        if reference.from_log else
+                        "baseline replies recorded before the checkpoint"))
+                if reference.unrecorded:
+                    _log("⚠︎ resume: this run shows an earlier resume that did "
+                         "not record the baseline it used; the recommendation "
+                         "of each concept whose cells may not share one "
+                         "baseline says so")
             except sweep_baseline.NotRecoverable as exc:
                 if resumed_rows:
                     _log("⚠︎ resume: the baseline recorded before the checkpoint "
@@ -440,6 +450,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         if judged and reference is not None and not reference_journaled:
             _append_progress(sweep_baseline.reference_entry(reference, dev.hash))
             reference_journaled = True
+
+    if resume_directory is not None:
+        # One read from an earlier engine's log is kept before any cell is
+        # scored against it, so later rows can say which baseline they used.
+        _keep_reference()
 
     def _checkpoint_if_requested(where: str) -> None:
         """Exit-85 checkpoint between units of work (deferred-judging sweeps
@@ -583,10 +598,13 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             recorded_texts.add(text, reading)
         shared_baseline = (recorded_texts, reference.battery_accuracy)
 
+    finished_earlier = frozenset(recommendations)
+
     def _regenerated_mark(concept):
         return sweep_baseline.regenerated_mark(
             reference, rows, concept,
-            controlled=criterion.matched_norm_random_margin is not None)
+            controlled=(criterion.matched_norm_random_margin is not None
+                        and concept not in finished_earlier))
 
     for concept_name, bundle in bundles.items():
         if concept_name in recommendations:
@@ -778,6 +796,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                     # preference rests on; with none, its objective is
                     # empty (never a 0.5 that reads as a judged tie).
                     row[JUDGE_SCORED_PAIRS_KEY] = scored_pairs
+                if judged and resume_directory is not None:
+                    row[sweep_baseline.ROW_KEY] = True
                 rows.append(row)
                 _append_progress({"kind": "row", "row": row})
                 new_cell = sel.SweepCell(layer=layer, alpha=alpha,
@@ -1090,8 +1110,11 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     _stamp_recommendations(recommendations,
                            _read_notes(run_directory).get(GENERATION_DRIFT_KEY))
     # So does a baseline that had to be generated again under a judged grid.
-    regenerated = {c: mark for c in recommendations
-                   if (mark := _regenerated_mark(c)) is not None}
+    regenerated = {c: block[sweep_baseline.REGENERATED_KEY]
+                   for c, block in recommendations.items() if isinstance(block, dict)
+                   and sweep_baseline.REGENERATED_KEY in block}
+    regenerated.update({c: mark for c in recommendations if c not in regenerated
+                        and (mark := _regenerated_mark(c)) is not None})
     for concept_name, mark in regenerated.items():
         recommendations[concept_name] = sweep_baseline.with_mark(
             recommendations[concept_name], mark)
