@@ -84,7 +84,7 @@ import Testing
 
     @Test func theComparisonAnswersAsTheContractSays() throws {
         let contract = try contract()
-        #expect(contract.recipe.count >= 37)
+        #expect(contract.recipe.count >= 45)
         for entry in contract.recipe {
             try ExperimentRootOverrideLock.withTempRoot(prefix: "recipe-since-sweep") { _ in
                 if let snapshot = entry.inTheSweep, snapshot != .null {
@@ -656,7 +656,88 @@ import Testing
             try editCard(
                 root, built.sweepRun,
                 ["resolvedTokenizerRevision": .string(String(repeating: "b2", count: 20))])
-            #expect(try !repair().contains("pin-revision"))
+            // A pin comes before another sweep, and is not said to keep the scores.
+            #expect(try !repair().contains("keeps the sweep's scores"))
+            #expect(try repair().contains("then sweep again"))
+        }
+    }
+
+    /// The branch moved while the sweep's model was loaded, and the engine
+    /// pinned the model's commit: study and sweep name one whole commit, and
+    /// the sweep read its tokenizer at another (review of 4ea86c11, R4).
+    @Test func aLoadSplitBetweenTwoCommitsIsNotTheCommitItWasPinnedTo() async throws {
+        try await withWorkspace("split") { root, built in
+            let (a, b) = (String(repeating: "a1", count: 20), String(repeating: "b2", count: 20))
+            #expect(try ExperimentStore.load(name: "s").modelRevision == b)
+            let said =
+                "the scores of sweep run '\(built.sweepRun)' for 'fear' were not earned on one "
+                + "revision of the model: the sweep read the model at commit \(b.prefix(12))… "
+                + "and the tokenizer at commit \(a.prefix(12))…, which is not one snapshot"
+            let again =
+                "sweep again, so the model and the tokenizer are read from the one commit the "
+                + "study pins: steerlab-cli experiment sweep s"
+            let error = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(experimentName: "s", concept: "fear", log: { _ in })
+            }
+            #expect(agents().isEmpty)
+            #expect(error.lifecycleRefusal?.gate == .promotionEvidence)
+            #expect(
+                error.reason
+                    == "promote: \(said). A run reads both from the commit its study pins, so an "
+                    + "agent promoted by the criterion would carry scores that were not earned "
+                    + "on the model it runs on")
+            #expect(
+                error.lifecycleRefusal?.repairAction.hasPrefix("choose one: (a) \(again); or (b) ")
+                    == true)
+            let named = try #require(throws: ExperimentError.self) {
+                try AgentPromotion.promote(
+                    experimentName: "s", concept: "fear",
+                    pins: .init(sweepRun: built.sweepRun, vectorArtifactID: built.other),
+                    log: { _ in })
+            }
+            #expect(named.lifecycleRefusal?.repairAction == again)
+
+            let gate = try #require(
+                RecipeSinceSweep.freezeOutcome(ExperimentStore.load(name: "s"), name: "s"))
+            #expect(
+                gate.refusal
+                    == "cannot freeze 's': condition 'fear-recommended' is a sweep's "
+                    + "recommendation for 'fear' (L2 α0.4), and \(said)")
+            #expect(gate.repairAction.contains("(a) \(again); or (b) "))
+
+            let byHand = await mac([
+                "promote", "s", "fear", "--cell", "2:0.4", "--reason",
+                RecipeSinceSweep.reasonPlaceholder,
+            ])
+            #expect(byHand.exit == 0, "\(byHand.text)")
+            let agent = try #require(agents().first)
+            #expect(agent.promotion?.metrics == nil && agent.promotion?.control == nil)
+            #expect(agent.promotion?.recipeChangedSinceSweep == said)
+
+            // A draft that names the branch is pinned first, as printed.
+            try ExperimentStore.setModelRevision("main", experimentName: "s")
+            let choice = try #require(
+                RecipeSinceSweep.freezeOutcome(ExperimentStore.load(name: "s"), name: "s")
+            ).repairAction
+            let pin = try #require(
+                choice.firstMatch(
+                    of: #/pin the study to one commit \(steerlab-cli experiment (pin-revision s [0-9a-f]+)\), then sweep again/#
+                ), "\(choice)")
+            #expect((await mac(pin.1.split(separator: " ").map(String.init))).exit == 0)
+            #expect(try ExperimentStore.load(name: "s").modelRevision == b)
+
+            // The control: the same vector with no split recorded.
+            try editCard(root, built.sweepRun, ["resolvedTokenizerRevision": nil])
+            let study = try ExperimentStore.load(name: "s")
+            #expect(RecipeSinceSweep.freezeOutcome(study, name: "s") == nil)
+            #expect(RecipeSinceSweep.verifyAdvisories(study).isEmpty)
+            var notes: [String] = []
+            let record = try AgentPromotion.promote(
+                experimentName: "s", concept: "fear", agentName: "whole",
+                note: { notes.append($0) }, log: { _ in })
+            #expect(notes.isEmpty)
+            #expect(record.artifact.promotion?.metrics != nil)
+            #expect(try injected(record.artifact) == sweptDirection(built.sweepRun))
         }
     }
 

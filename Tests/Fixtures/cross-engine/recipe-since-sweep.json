@@ -2561,9 +2561,12 @@
           }
         }
       ],
-      "chosen": "20260707T000001000-exp-study-sweep",
+      "chosen": "20260708T000000000-exp-study-extract",
       "expect": {
-        "outcome": "same"
+        "differences": [
+          "the sweep read the model at commit aaaaaaaaaaaa… and the tokenizer at commit bbbbbbbbbbbb…, which is not one snapshot"
+        ],
+        "outcome": "different"
       },
       "inTheSweep": {
         "concepts": [
@@ -2832,10 +2835,12 @@
           }
         }
       ],
-      "chosen": "20260707T000001000-exp-study-sweep",
+      "chosen": "20260708T000000000-exp-study-extract",
       "expect": {
-        "outcome": "cannotTell",
-        "reason": "the study names model revision 'aaaaaaaaaaaa…' and sweep run '20260707T000001000-exp-study-sweep' names 'main', and no vector of 'fear' in the run shows whether they are the same commit"
+        "differences": [
+          "the sweep read the model at commit aaaaaaaaaaaa… and the tokenizer at commit bbbbbbbbbbbb…, which is not one snapshot"
+        ],
+        "outcome": "different"
       },
       "inTheSweep": {
         "concepts": [
@@ -2900,7 +2905,7 @@
         "temperature": 0.0,
         "variantConditions": []
       },
-      "recipeIdentityHash": "26c6aaf3d9b5b08dfa74db237f04709255b20588579c0c0c0eb7d44fb5267596"
+      "recipeIdentityHash": "2ae890b17bd0bda6c3b9bce823607e1c7bd6ee5562ca0ef231b3a267b6c9fc8a"
     },
     {
       "candidates": [
@@ -5906,6 +5911,791 @@
         "variantConditions": []
       },
       "runVector": null
+    },
+    {
+      "expect": {
+        "differences": [
+          "the sweep read the model at commit aaaaaaaaaaaa… and the tokenizer at commit bbbbbbbbbbbb…, which is not one snapshot"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "one whole commit throughout, and the sweep read its tokenizer at another",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "resolvedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resolvedTokenizerRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
+    },
+    {
+      "expect": {
+        "differences": [
+          "the sweep read the model at commit aaaaaaaaaaaa… and the tokenizer at commit bbbbbbbbbbbb…, which is not one snapshot"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": null,
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "no revision at the sweep, then the commit its model was read at, and its tokenizer was another's",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "resolvedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resolvedTokenizerRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
+    },
+    {
+      "expect": {
+        "differences": [
+          "the sweep read the model at commit aaaaaaaaaaaa… and the tokenizer at commit bbbbbbbbbbbb…, which is not one snapshot",
+          "extractionMethod (now: lat, in the sweep: meanDifference)"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "a tokenizer from another commit, and the method changed",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "lat",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "resolvedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resolvedTokenizerRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "one whole commit throughout, and the sweep's vector records it",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "resolvedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "one whole commit throughout, and the sweep's vector names it for both",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "resolvedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resolvedTokenizerRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "one whole commit throughout, and the sweep's vector is from before the commit was recorded",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
+    },
+    {
+      "expect": {
+        "differences": [
+          "the sweep read the model at commit aaaaaaaaaaaa… and the tokenizer at commit bbbbbbbbbbbb…, which is not one snapshot"
+        ],
+        "outcome": "different"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": null,
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "no revision throughout, and a tokenizer from another commit",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": null,
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "resolvedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resolvedTokenizerRevision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
+    },
+    {
+      "expect": {
+        "outcome": "same"
+      },
+      "inTheSweep": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": null,
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "label": "no revision throughout, and one commit",
+      "now": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-21T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": null,
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      },
+      "runVector": {
+        "concept": "fear",
+        "extractionDate": "2026-07-07T00:00:00Z",
+        "extractionMethod": "meanDifference",
+        "hiddenSize": 2,
+        "layerCount": 4,
+        "modelID": "org/m",
+        "neutralProjection": "none",
+        "normsPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "readingMinimumTokenCount": 1,
+        "readingPosition": "last token",
+        "residualNormPerLayer": [
+          1.0,
+          1.0,
+          1.0,
+          1.0
+        ],
+        "residualNormSource": "extraction-stimuli",
+        "resolvedRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "schemaVersion": 2,
+        "stimulusSetHash": "d611b0a2ce7e8fee19e2daab32fc23deb1e08acaf36061aa0a225f23a06fb702"
+      }
     }
   ],
   "sidecar": {

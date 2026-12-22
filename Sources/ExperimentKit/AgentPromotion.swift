@@ -378,12 +378,16 @@ public enum AgentPromotion {
                         ? RecipeSinceSweep.namedCopyRepair(
                             manifest, concept, unnamed: unnamed,
                             commit: RecipeSinceSweep.settlingCommit(
+                                manifest, concept, sweepRun: restsOn, unnamed),
+                            again: RecipeSinceSweep.consistentSweep(
                                 manifest, concept, sweepRun: restsOn, unnamed))
                         : RecipeSinceSweep.promotionRepair(
                             manifest, concept, layer: layer, alpha: alpha,
                             extractFirst: RecipeSinceSweep.needsExtraction(
                                 manifest, concept, sweepRun: restsOn),
                             commit: RecipeSinceSweep.settlingCommit(
+                                manifest, concept, sweepRun: restsOn, since),
+                            again: RecipeSinceSweep.consistentSweep(
                                 manifest, concept, sweepRun: restsOn, since)))
             }
             let said = RecipeSinceSweep.changedSentence(concept, restsOn ?? "", differences)

@@ -25,6 +25,12 @@ import SteeringKit
 /// and the one the study's recipe builds now, which is the newest copy of it,
 /// or the copy the promotion names.
 ///
+/// One load can also read the model from one commit and the tokenizer from
+/// another, when a branch moves between the two. The sweep's vector records
+/// both, and that is read whatever the study's revision is: such a sweep did
+/// not run on the model of any one revision, so no study's recipe is the one
+/// it measured.
+///
 /// Server twin: `recipe_since_sweep`; shared cases:
 /// `Tests/Fixtures/cross-engine/recipe-since-sweep.json`.
 enum RecipeSinceSweep {
@@ -34,6 +40,12 @@ enum RecipeSinceSweep {
         case different([String])
         case cannotTell(String)
     }
+
+    /// How `compare` begins the difference of a sweep whose model and
+    /// tokenizer were two commits. It is a statement about the sweep, not a
+    /// field that changed, so the sentences built from it differ. Server twin:
+    /// `recipe_since_sweep.SPLIT`.
+    private static let split = "the sweep read the model at commit "
 
     /// Server twin: `recipe_since_sweep.REASON_PLACEHOLDER`.
     static let reasonPlaceholder = "<why this strength, given the recipe changed>"
@@ -90,8 +102,7 @@ enum RecipeSinceSweep {
         let byName = isAName(nowRevision, then: thenRevision)
         let current = byName || named != nil
             ? currentVector(manifest, now, named: named) : nil
-        let kept = nowRevision == thenRevision && !byName
-            ? nil : object(directory.appending(component: "\(concept).json"))
+        let kept = object(directory.appending(component: "\(concept).json"))
         let today = builtOn(
             current.flatMap {
                 object($0.directory.appending(component: "\($0.name).json"))
@@ -138,6 +149,7 @@ enum RecipeSinceSweep {
                 difference.hasPrefix("revision (") ? revisions ?? reworded(difference)
                     : reworded(difference)
             }
+        if let split = splitDifference(kept) { differences.insert(split, at: 0) }
         var unhashed = false
         if now.options.method == .pinnedArtifact, then.options.method == .pinnedArtifact {
             for (key, a, b) in [
@@ -211,6 +223,19 @@ enum RecipeSinceSweep {
         return Built(model: named, tokenizer: named)
     }
 
+    /// The difference of a sweep whose kept vector, of sidecar `card`, records
+    /// its model and its tokenizer at two commits; else nil.
+    private static func splitDifference(_ card: [String: JSONValue]?) -> String? {
+        guard let built = builtOn(card), built.model != built.tokenizer else { return nil }
+        let (model, tokenizer) = toldApart(built.model, built.tokenizer)
+        return "\(split)\(model) and the tokenizer at commit \(tokenizer), which is not one "
+            + "snapshot"
+    }
+
+    private static func isSplit(_ differences: [String]) -> Bool {
+        differences.first?.hasPrefix(split) == true
+    }
+
     /// Whether only the vectors can say what the study's revision `now` is: a
     /// branch or a tag, or any name but a whole commit that the sweep used too.
     private static func isAName(_ now: String?, then: String?) -> Bool {
@@ -226,8 +251,9 @@ enum RecipeSinceSweep {
     /// commit is settled by the vector the sweep kept: the same when it was
     /// built on `now` (a commit may be shortened), different when it was built
     /// on another commit. A vector that records no commit, or no vector,
-    /// settles nothing, unless both spellings are whole commits. Server twin:
-    /// `recipe_since_sweep._settle_revision`.
+    /// settles nothing, unless both spellings are whole commits. The model's
+    /// commit is what is compared: a sweep whose tokenizer was another is
+    /// `splitDifference`'s. Server twin: `recipe_since_sweep._settle_revision`.
     private static func settleRevision(
         now: String?, then: String?, kept: [String: JSONValue]?, today: Built?
     ) -> Revision {
@@ -244,9 +270,7 @@ enum RecipeSinceSweep {
                 return recorded == then && isCommit(recorded) ? .same : .cannotTell
             }
             if isCommit(recorded), recorded.hasPrefix(now) || now.hasPrefix(recorded) {
-                // One commit for the weights and another for the tokenizer is
-                // not the commit the study names.
-                return built == nil || built?.model == built?.tokenizer ? .same : .cannotTell
+                return .same
             }
             if isCommit(recorded, shortest: 40) { return .different(recorded) }
         }
@@ -389,7 +413,16 @@ enum RecipeSinceSweep {
     static func changedSentence(
         _ concept: String, _ sweepRun: String, _ differences: [String]
     ) -> String {
-        "the recipe of '\(concept)' changed after sweep run '\(sweepRun)', whose scores "
+        if isSplit(differences) {
+            let others = differences.dropFirst()
+            return "the scores of sweep run '\(sweepRun)' for '\(concept)' were not earned on "
+                + "one revision of the model: \(differences[0])"
+                + (others.isEmpty
+                    ? ""
+                    : "; and the recipe of '\(concept)' changed after it: "
+                        + others.joined(separator: ", "))
+        }
+        return "the recipe of '\(concept)' changed after sweep run '\(sweepRun)', whose scores "
             + "were earned by a different vector: " + differences.joined(separator: ", ")
     }
 
@@ -401,7 +434,12 @@ enum RecipeSinceSweep {
     static func promotionRefusal(
         _ concept: String, _ sweepRun: String, _ differences: [String]
     ) -> String {
-        "promote: \(changedSentence(concept, sweepRun, differences)). An agent promoted by "
+        if isSplit(differences) {
+            return "promote: \(changedSentence(concept, sweepRun, differences)). A run reads "
+                + "both from the commit its study pins, so an agent promoted by the criterion "
+                + "would carry scores that were not earned on the model it runs on"
+        }
+        return "promote: \(changedSentence(concept, sweepRun, differences)). An agent promoted by "
             + "the criterion would carry that sweep's scores with a vector the sweep never "
             + "measured"
     }
@@ -412,6 +450,33 @@ enum RecipeSinceSweep {
         ExperimentTasks.localPinnedArtifactRefusal(manifest) == nil
             ? HeldSweepConditions.sweepAgain(manifest.name)
             : "on the server engine: steerlab-server experiment sweep \(manifest.name)"
+    }
+
+    /// Sweeping again, for a sweep whose model and tokenizer were two commits:
+    /// at the whole commit the study pins, and for a draft that pins none, once
+    /// it is pinned to the one the sweep read the model at. Nil for a sweep on
+    /// one snapshot, which `sweepAgain` serves. Server twin:
+    /// `recipe_since_sweep.consistent_sweep`.
+    static func consistentSweep(
+        _ manifest: ExperimentManifest, _ concept: String, sweepRun: String?,
+        _ comparison: Comparison
+    ) -> String? {
+        guard case .different(let differences) = comparison, isSplit(differences) else {
+            return nil
+        }
+        var first = ""
+        if manifest.status == .draft, !isCommit(manifest.modelRevision ?? "", shortest: 40),
+            let sweepRun,
+            let built = builtOn(
+                object(
+                    ExperimentStore.runsDirectory.appending(
+                        components: sweepRun, "\(concept).json")))
+        {
+            first = "pin the study to one commit (steerlab-cli experiment pin-revision "
+                + "\(manifest.name) \(built.model)), then "
+        }
+        return first + "sweep again, so the model and the tokenizer are read from the one "
+            + "commit the study pins: \(sweepAgain(manifest))"
     }
 
     /// Whether a promotion by hand of `concept` would find no vector of
@@ -436,12 +501,14 @@ enum RecipeSinceSweep {
     /// that differs too, promoting without the name takes the sweep's own.
     /// The server's twin also prints the promotion by hand of the named copy;
     /// this command line has no flag that names one.
-    /// `commit` is `settlingCommit` of `unnamed`.
+    /// `commit` and `again` are `settlingCommit` and `consistentSweep` of
+    /// `unnamed`.
     static func namedCopyRepair(
         _ manifest: ExperimentManifest, _ concept: String, unnamed: Comparison,
-        commit: String? = nil
+        commit: String? = nil, again: String? = nil
     ) -> String {
-        let again = "sweep again, so the scores are the new vector's: \(sweepAgain(manifest))"
+        let again = again
+            ?? "sweep again, so the scores are the new vector's: \(sweepAgain(manifest))"
         let program = "steerlab-cli experiment promote \(manifest.name) \(concept)"
         if case .different = unnamed {
             guard let commit else { return again }
@@ -465,11 +532,11 @@ enum RecipeSinceSweep {
             + (lettered.last ?? "")
     }
 
-    /// The ways forward, `extractFirst` as `needsExtraction` answers and
-    /// `commit` as `settlingCommit` does.
+    /// The ways forward, `extractFirst` as `needsExtraction` answers,
+    /// `commit` as `settlingCommit` does, and `again` as `consistentSweep`.
     static func promotionRepair(
         _ manifest: ExperimentManifest, _ concept: String, layer: Int, alpha: Double,
-        extractFirst: Bool = false, commit: String? = nil
+        extractFirst: Bool = false, commit: String? = nil, again: String? = nil
     ) -> String {
         // A promotion that names the run is refused once the pin has moved,
         // since the run was made before it.
@@ -479,7 +546,8 @@ enum RecipeSinceSweep {
                 [pinFirst(manifest.name, $0)
                     + ", then promote without naming the sweep run: \(program)"]
             } ?? []) + [
-                "sweep again, so the scores are the new vector's: " + sweepAgain(manifest),
+                again ?? "sweep again, so the scores are the new vector's: "
+                    + sweepAgain(manifest),
                 (extractFirst ? Self.extractFirst(manifest) : "")
                     + "promote the cell by hand, with your reason, and the agent carries "
                     + "none of the old scores: \(program) "
@@ -497,6 +565,8 @@ enum RecipeSinceSweep {
         let comparison: Comparison
         /// `settlingCommit`.
         var commit: String?
+        /// `consistentSweep`.
+        var again: String?
     }
 
     /// Every condition of the DRAFT `manifest` that the study runs, carries a
@@ -524,6 +594,8 @@ enum RecipeSinceSweep {
                 layer: selection.winningCell.layer, alpha: selection.winningCell.alpha,
                 sweepRun: selection.sweepRun, comparison: found,
                 commit: settlingCommit(
+                    manifest, concept, sweepRun: selection.sweepRun, found),
+                again: consistentSweep(
                     manifest, concept, sweepRun: selection.sweepRun, found))
         }
     }
@@ -531,7 +603,7 @@ enum RecipeSinceSweep {
     static func draftSentence(_ finding: Finding, _ differences: [String]) -> String {
         "condition '\(finding.condition)' is a sweep's recommendation for "
             + "'\(finding.concept)' (\(HeldSweepConditions.cellText(finding.layer, finding.alpha))), "
-            + "and it was earned by a different recipe: "
+            + "and " + (isSplit(differences) ? "" : "it was earned by a different recipe: ")
             + changedSentence(finding.concept, finding.sweepRun, differences)
     }
 
@@ -543,7 +615,7 @@ enum RecipeSinceSweep {
         return "for condition '\(finding.condition)', "
             + choose(
                 (finding.commit.map { [pinFirst(manifest.name, $0)] } ?? []) + [
-                    "sweep again, so the recommendation is the new vector's: "
+                    finding.again ?? "sweep again, so the recommendation is the new vector's: "
                         + sweepAgain(manifest),
                     "declare the strength as your own condition under the same name, which "
                         + "replaces the sweep's condition and its selection: "

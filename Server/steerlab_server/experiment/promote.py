@@ -1084,11 +1084,13 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
             gate=lifecycle_gates.PROMOTION_EVIDENCE,
             repair=recipe_since_sweep.named_copy_repair(
                 name, concept, layer, alpha, rests_on, named, unnamed,
-                recipe_since_sweep.settling_commit(manifest, concept, rests_on, unnamed, root))
+                recipe_since_sweep.settling_commit(manifest, concept, rests_on, unnamed, root),
+                recipe_since_sweep.consistent_sweep(manifest, concept, rests_on, unnamed, root))
             if named is not None else recipe_since_sweep.promotion_repair(
                 name, concept, layer, alpha,
                 recipe_since_sweep.needs_extraction(manifest, concept, rests_on, root),
-                recipe_since_sweep.settling_commit(manifest, concept, rests_on, since, root)))
+                recipe_since_sweep.settling_commit(manifest, concept, rests_on, since, root),
+                recipe_since_sweep.consistent_sweep(manifest, concept, rests_on, since, root)))
     if since.outcome == recipe_since_sweep.CANNOT_TELL:
         notes.append(recipe_since_sweep.cannot_tell_note(concept, since))
         log(f"⚠︎ {notes[-1]}")
