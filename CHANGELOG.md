@@ -12,6 +12,8 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+## [0.9.27] — 2026-12-22
+
 - **Describe a steering direction in words with an imported natural language
   autoencoder** (`nla-describe`, Python engine). An NLA trained elsewhere on
   a base model writes short descriptions of a direction. This is the first
