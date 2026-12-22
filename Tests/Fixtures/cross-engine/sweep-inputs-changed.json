@@ -1,5 +1,5 @@
 {
-  "about": "A sweep parked and resumed after its development prompts or capability battery changed (eleventh review, B2): what its config.json notes hold under inputsChangedAtResume (marks; null: no such key), and what promotion reads from it for concept fear: the mark and sentence an agent promoted by hand carries, why the criterion promotes nothing, and how to restore the originals. A mark not of the shape the engine writes is read as none. Python: sweep_inputs.run_mark, promotion_refusal, restore_step; Swift: SweepInputsChanged. Checked by test_a_resumed_sweep_checks_what_it_was_scored_on.py and SweepInputsChangedTests.swift.",
+  "about": "A sweep parked and resumed after its development prompts, its capability battery, or the model commit its revision names changed (eleventh review, B2): what its config.json notes hold under inputsChangedAtResume (marks; null: no such key), and what promotion reads from it for concept fear: the mark and sentence an agent promoted by hand carries, why the criterion promotes nothing, and how to restore the originals. A mark not of the shape the engine writes is read as none. Python: sweep_inputs.run_mark, promotion_refusal, restore_step; Swift: SweepInputsChanged. Checked by test_a_resumed_sweep_checks_what_it_was_scored_on.py and SweepInputsChangedTests.swift.",
   "cases": [
     {
       "expect": {
@@ -437,6 +437,252 @@
       "expect": null,
       "label": "no mark",
       "marks": null
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ]
+        },
+        "note": "no winner was chosen: this sweep was resumed after a change to the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: no winner was chosen: this sweep was resumed after a change to the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv",
+        "restore": "to score every cell on the original, first pin the study to commit a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 of org/m"
+      },
+      "label": "the model changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          "note": "no winner was chosen: this sweep was resumed after a change to the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ]
+        },
+        "note": "no winner was chosen: this sweep was resumed after a change to its capability battery (prompts/batteries/b.jsonl, sha256 aaaaaaaaaaaa… before, bbbbbbbbbbbb… after) and the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: no winner was chosen: this sweep was resumed after a change to its capability battery (prompts/batteries/b.jsonl, sha256 aaaaaaaaaaaa… before, bbbbbbbbbbbb… after) and the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv",
+        "restore": "to score every cell on the original, first restore prompts/batteries/b.jsonl (sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) and pin the study to commit a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 of org/m"
+      },
+      "label": "the battery and the model changed",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "prompts/batteries/b.jsonl",
+              "input": "battery",
+              "now": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "then": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          "note": "no winner was chosen: this sweep was resumed after a change to its capability battery (prompts/batteries/b.jsonl, sha256 aaaaaaaaaaaa… before, bbbbbbbbbbbb… after) and the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv"
+        }
+      }
+    },
+    {
+      "expect": {
+        "mark": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ]
+        },
+        "note": "no winner was chosen: this sweep was resumed after a change to the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after) and the model (org/m, commit a1a1a1a1a1a1… before, c3c3c3c3c3c3… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv",
+        "refusal": "sweep run '20261222T000000000-exp-s-sweep' has no winner for 'fear' that the criterion could promote: no winner was chosen: this sweep was resumed after a change to the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after) and the model (org/m, commit a1a1a1a1a1a1… before, c3c3c3c3c3c3… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv",
+        "restore": "to score every cell on the original, first pin the study to commit a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 of org/m"
+      },
+      "label": "the model changed twice, one original",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            },
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          "note": "no winner was chosen: this sweep was resumed after a change to the model (org/m, commit a1a1a1a1a1a1… before, b2b2b2b2b2b2… after) and the model (org/m, commit a1a1a1a1a1a1… before, c3c3c3c3c3c3… after). 1 of this concept's cell(s) were scored before the change and 1 after it, so they are not one comparison. Every row is kept in sweep.csv"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "a model change that names a file and no model",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "file": "org/m",
+              "input": "model",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "then": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+            }
+          ],
+          "note": "said"
+        }
+      }
+    },
+    {
+      "expect": null,
+      "label": "a model change with no earlier commit",
+      "marks": {
+        "fear": {
+          "cellsAfter": [
+            {
+              "alpha": 0.4,
+              "layer": 2
+            }
+          ],
+          "cellsBefore": [
+            {
+              "alpha": 0.2,
+              "layer": 2
+            }
+          ],
+          "changed": [
+            {
+              "input": "model",
+              "model": "org/m",
+              "now": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+            }
+          ],
+          "note": "said"
+        }
+      }
     }
   ],
   "concept": "fear",

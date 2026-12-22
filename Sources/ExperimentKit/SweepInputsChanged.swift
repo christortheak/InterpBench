@@ -1,9 +1,9 @@
 import Foundation
 
-/// A sweep the Python engine parked and resumed after its development prompts
-/// or its capability battery had changed.
+/// A sweep the Python engine parked and resumed after its development prompts,
+/// its capability battery, or the commit its model revision names had changed.
 ///
-/// Its cells were not all scored on one version of the file, so the sweep
+/// Its cells were not all scored on one version of it, so the sweep
 /// finished, kept every row, and chose no winner. The run's `config.json`
 /// notes carry the mark (`inputsChangedAtResume`, by concept: which input
 /// changed, its digest then and now, and the cells scored before and after)
@@ -26,6 +26,12 @@ enum SweepInputsChanged {
         let note: String
         /// Each changed file with the digest the sweep began with.
         let originals: [String]
+        /// The model and the commit the sweep began with, when that changed.
+        let model: Model?
+    }
+
+    struct Model: Equatable {
+        let id, commit: String
     }
 
     private static func text(_ value: ExactJSONValue?) -> String? {
@@ -48,15 +54,20 @@ enum SweepInputsChanged {
             case .array(let changed)? = mark["changed"], !changed.isEmpty
         else { return nil }
         var originals: [String] = []
+        var model: Model?
         for change in changed {
-            guard case .object(let entry) = change, text(entry["input"]) != nil,
-                let file = text(entry["file"]), let then = text(entry["then"]),
-                text(entry["now"]) != nil
+            guard case .object(let entry) = change, let input = text(entry["input"]),
+                let named = text(entry[input == "model" ? "model" : "file"]),
+                let then = text(entry["then"]), text(entry["now"]) != nil
             else { return nil }
-            let said = "\(file) (sha256 \(then))"
+            if input == "model" {
+                model = Model(id: named, commit: then)
+                continue
+            }
+            let said = "\(named) (sha256 \(then))"
             if !originals.contains(said) { originals.append(said) }
         }
-        return Found(mark: .object(mark), note: note, originals: originals)
+        return Found(mark: .object(mark), note: note, originals: originals, model: model)
     }
 
     /// Server twin: `sweep_inputs.promotion_refusal`.
@@ -67,8 +78,14 @@ enum SweepInputsChanged {
 
     /// Server twin: `sweep_inputs.restore_step`.
     static func restoreStep(_ found: Found) -> String {
-        "to score every cell on the original, first restore "
-            + found.originals.joined(separator: " and ")
+        var steps: [String] = []
+        if !found.originals.isEmpty {
+            steps.append("restore " + found.originals.joined(separator: " and "))
+        }
+        if let model = found.model {
+            steps.append("pin the study to commit \(model.commit) of \(model.id)")
+        }
+        return "to score every cell on the original, first " + steps.joined(separator: " and ")
     }
 
     /// Server twin: `sweep_inputs.promotion_repair`, in this command line's
@@ -83,7 +100,11 @@ enum SweepInputsChanged {
             ? "in this workspace, with the Python engine's command line: steerlab-server "
                 + "experiment promote \(experiment) \(concept) --sweep-run \(sweepRun) \(choice)"
             : "steerlab-cli experiment promote \(experiment) \(concept) \(choice)"
-        return "sweep again, so every cell is scored on one version (\(restoreStep(found))): "
+        let pin = found.model.map {
+            ", with steerlab-cli experiment pin-revision \(experiment) \($0.commit)"
+        }
+        return "sweep again, so every cell is scored on one version (\(restoreStep(found))"
+            + "\(pin ?? "")): "
             + AgentPromotion.sweepThenPromoteRepair(experiment, concept)
             + "; or promote a cell of this sweep by hand, with your reason: \(byHand)"
     }

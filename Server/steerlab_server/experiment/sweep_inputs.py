@@ -1,14 +1,16 @@
-"""Which development prompts and capability battery a sweep's rows were scored
-on, kept across a checkpoint.
+"""Which development prompts, capability battery, and model a sweep's rows were
+scored on, kept across a checkpoint.
 
 A draft may name either file without a hash until it is frozen, so a file can
 change while a sweep is parked with nothing in the study to show it. The cells
 scored before the pause, and the baseline every later cell is compared with,
-would then belong to one test and the rest to another.
+would then belong to one test and the rest to another. A branch, a tag, or a
+shortened commit can likewise come to name another commit of the model.
 
 A sweep records both digests when it starts (``config.json``'s notes, and the
-baseline line of a judge-scored sweep), and a resume compares them with the
-live files before it reuses any score:
+baseline line of a judge-scored sweep) and the commit its model was loaded
+from, where the load can say (``SteeredModel.resolved_revision``). A resume
+compares them with its own before it reuses any score:
 
 - the same: the sweep continues as it always did;
 - different: the submitted job still completes and keeps every row, but the
@@ -18,14 +20,16 @@ live files before it reuses any score:
 - not recorded (a checkpoint from an earlier build): it cannot be checked, and
   the result says so (:data:`NOT_RECORDED_KEY`).
 
-A hash the study itself pins is checked before any of this, and refuses
-(``sweepInputDrift``). Only this engine resumes a sweep; the Mac reads the
-mark when it promotes (``SweepInputsChanged``).
+A full commit the study pins cannot move, so nothing is said where the commit
+was not recorded. A hash the study itself pins is checked before any of this,
+and refuses (``sweepInputDrift``). Only this engine resumes a sweep; the Mac
+reads the mark when it promotes (``SweepInputsChanged``).
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 
 from . import command_vocabulary as vocabulary
@@ -39,8 +43,9 @@ RECORD_KEY = "sweepInputs"
 
 #: The mark, by concept, in ``config.json``'s notes, and on the certificate of
 #: an agent promoted by hand: which input changed (``changed``: ``input``,
-#: ``file``, and the digest ``then`` and ``now``), and the concept's cells
-#: scored before and after (``cellsBefore``, ``cellsAfter``).
+#: ``file``, and the digest ``then`` and ``now``; for the model, ``model`` in
+#: place of ``file``, and the two commits), and the concept's cells scored
+#: before and after (``cellsBefore``, ``cellsAfter``).
 CHANGED_KEY = "inputsChangedAtResume"
 #: The certificate key carrying the same facts as one sentence.
 CHANGED_NOTE_KEY = "inputsChangedAtResumeNote"
@@ -54,10 +59,19 @@ INPUTS = (
     ("devPrompts", "devPromptsHash", "devPromptsFile", "development prompts"),
     ("battery", "batteryHash", "batteryFile", "capability battery"))
 
+#: The third input's ``input`` value, and its key in a :func:`record`, which is
+#: absent where the load could not say.
+MODEL = "model"
+COMMIT_KEY = "modelCommit"
 
-def record(dev_file: str, dev_hash: str, battery_file: str, battery_hash: str) -> dict:
+
+def record(dev_file: str, dev_hash: str, battery_file: str, battery_hash: str,
+           model=None) -> dict:
+    """``model`` is the loaded one the rows are scored with."""
+    commit = _text(getattr(model, "resolved_revision", None))
     return {"devPromptsFile": dev_file, "devPromptsHash": dev_hash,
-            "batteryFile": battery_file, "batteryHash": battery_hash}
+            "batteryFile": battery_file, "batteryHash": battery_hash,
+            **({COMMIT_KEY: commit} if commit else {})}
 
 
 @dataclass
@@ -69,15 +83,27 @@ class History:
     boundary: int
     #: The names of the inputs the first rows' record does not give.
     unrecorded: list
-    #: Whether the live files are not the last ones recorded.
+    #: Whether the live inputs are not the last ones recorded.
     record_now: bool
+    #: Whether rows after the first were, or will be, scored on a model whose
+    #: commit is not known, though the first rows' is.
+    commit_lost: bool = False
 
 
 def _text(value):
     return value if isinstance(value, str) and value else None
 
 
-def _recorded(run_directory: str, spec: dict) -> list:
+def _kept_commit(run_directory: str, concepts) -> str | None:
+    """The one commit the vectors this run kept were built on. A sweep writes
+    them only when it starts."""
+    found = {_text(sweep_baseline._object(os.path.join(
+        run_directory, f"{concept}.json")).get("resolvedRevision"))
+        for concept in concepts}
+    return found.pop() if len(found) == 1 else None
+
+
+def _recorded(run_directory: str, spec: dict, concepts) -> list:
     """``[(rows before it, record)]``, oldest first."""
     config = sweep_baseline._object(os.path.join(run_directory, "config.json"))
     notes = config.get("notes")
@@ -86,13 +112,15 @@ def _recorded(run_directory: str, spec: dict) -> list:
     # study has not changed since (a resume requires it).
     start = {key: _text(noted.get(key) if isinstance(noted, dict) else None)
              or _text(spec.get(key)) for _, key, _, _ in INPUTS}
+    start[COMMIT_KEY] = _text(noted.get(COMMIT_KEY) if isinstance(noted, dict) else None) \
+        or _kept_commit(run_directory, concepts)
     later, seen = [], 0
     for entry in sweep_baseline._lines(sweep_evidence.sweep_progress_path(run_directory)):
         kind = entry.get("kind")
         if kind == "row":
             seen += 1
         elif kind == RECORD_KEY:
-            later.append((seen, {key: _text(entry.get(key)) for _, key, _, _ in INPUTS}))
+            later.append((seen, {key: _text(entry.get(key)) for key in start}))
         elif kind == sweep_baseline.REFERENCE_KIND and not later \
                 and "readFrom" not in entry and "cellsScoredBefore" not in entry:
             # The first baseline's own line, for a run with no other record.
@@ -101,33 +129,44 @@ def _recorded(run_directory: str, spec: dict) -> list:
     return [(0, start), *later]
 
 
-def history(run_directory: str, spec: dict, live: dict, rows: int) -> History:
+def history(run_directory: str, spec: dict, live: dict, rows: int, *,
+            model_id: str = "", revision: str | None = None, concepts=()) -> History:
     """Compare what the ``rows`` completed rows were scored on with ``live``
-    (:func:`record`)."""
-    found = _recorded(run_directory, spec)
+    (:func:`record`). ``model_id``, ``revision``, and ``concepts`` are the
+    study's own."""
+    found = _recorded(run_directory, spec, concepts)
     changed, boundary, unrecorded, record_now = [], rows, [], False
-    for name, key, file_key, words in INPUTS:
-        ends = [start for start, _ in found[1:]] + [rows]
-        # A record no row was scored under says nothing about any score.
+    commit_lost = False
+    pinned = re.fullmatch("[0-9a-f]{40}", (revision or "").strip().lower()) is not None
+    ends = [start for start, _ in found[1:]] + [rows]
+    for name, key, file_key, words in (*INPUTS, (MODEL, COMMIT_KEY, None, "model commit")):
+        now = live.get(key)
+        # A record no row was scored under says nothing about any score. The
+        # first attempt's model does: the run keeps the vectors it built.
         spans = [(start, entry[key]) for (start, entry), end in zip(found, ends)
-                 if min(end, rows) > start]
-        known = [(start, digest) for start, digest in spans if digest is not None]
-        if spans and spans[0][1] is None:
-            unrecorded.append(words)
-        if found[-1][1][key] != live[key]:
-            record_now = True
+                 if min(end, rows) > start or (name == MODEL and entry is found[0][1])]
+        known = [(start, value) for start, value in spans if value is not None]
+        if name != MODEL or not pinned:
+            if spans and spans[0][1] is None:
+                unrecorded.append(words)
+            elif name == MODEL:
+                commit_lost = now is None or len(known) < len(spans)
+            if found[-1][1][key] != now:
+                record_now = True
         if not known:
             continue
         then, said = known[0][1], set()
-        for start, digest in [*known[1:], (rows, live[key])]:
-            if digest == then:
+        for start, value in [*known[1:], (rows, now)]:
+            if value is None or value == then:
                 continue
             boundary = min(boundary, start)
-            if digest not in said:
-                said.add(digest)
-                changed.append({"input": name, "file": live[file_key],
-                                "then": then, "now": digest})
-    return History(changed, boundary, unrecorded, record_now)
+            if value not in said:
+                said.add(value)
+                changed.append({"input": name,
+                                **({"model": model_id} if name == MODEL
+                                   else {"file": live[file_key]}),
+                                "then": then, "now": value})
+    return History(changed, boundary, unrecorded, record_now, commit_lost)
 
 
 def _cells(rows: list, concept) -> list:
@@ -144,12 +183,18 @@ def changed_mark(found: History | None, rows: list, concept) -> dict | None:
             "cellsAfter": _cells(rows[found.boundary:], concept)}
 
 
+def change_words(change: dict) -> str:
+    """One entry of a mark's ``changed``, in a sentence."""
+    versions = f"{change['then'][:12]}… before, {change['now'][:12]}… after"
+    if change["input"] == MODEL:
+        return f"the model ({change['model']}, commit {versions})"
+    names = {name: words for name, _, _, words in INPUTS}
+    return f"its {names[change['input']]} ({change['file']}, sha256 {versions})"
+
+
 def reason(mark: dict, *, packets_withheld: bool = False) -> str:
     """What a sweep says in place of a recommendation when it carries ``mark``."""
-    names = {name: words for name, _, _, words in INPUTS}
-    changes = " and ".join(
-        f"its {names[c['input']]} ({c['file']}, sha256 {c['then'][:12]}… before, "
-        f"{c['now'][:12]}… after)" for c in mark["changed"])
+    changes = " and ".join(change_words(c) for c in mark["changed"])
     before, after = len(mark["cellsBefore"]), len(mark["cellsAfter"])
     if after == 0:
         counts = (f"All {before} of this concept's cell(s) were scored before the "
@@ -168,12 +213,19 @@ def reason(mark: dict, *, packets_withheld: bool = False) -> str:
 
 def not_recorded_note(found: History | None) -> str | None:
     """The :data:`NOT_RECORDED_KEY` sentence, or None."""
-    if found is None or not found.unrecorded:
+    if found is None:
         return None
-    return ("This sweep was resumed from a checkpoint that does not record the "
-            + " or the ".join(found.unrecorded)
-            + " its earlier rows, the baseline included, were scored on, so whether "
-              "that changed during the pause could not be checked.")
+    said = []
+    if found.unrecorded:
+        said.append("This sweep was resumed from a checkpoint that does not record the "
+                    + " or the ".join(found.unrecorded)
+                    + " its earlier rows, the baseline included, were scored on, so "
+                      "whether that changed during the pause could not be checked.")
+    if found.commit_lost:
+        said.append("This sweep was resumed, and an attempt after the first could not "
+                    "say which model commit it loaded, so whether the model changed "
+                    "during the pause could not be checked.")
+    return " ".join(said) or None
 
 
 def with_note(recommendation, note: str | None):
@@ -201,8 +253,8 @@ def run_mark(run_directory: str, concept: str) -> tuple[dict, str] | None:
         return None
     changed = found.get("changed")
     if not isinstance(changed, list) or not changed or not all(
-            isinstance(c, dict) and all(_text(c.get(k)) for k in
-                                        ("input", "file", "then", "now"))
+            isinstance(c, dict) and all(_text(c.get(k)) for k in (
+                "input", "model" if c.get("input") == MODEL else "file", "then", "now"))
             for c in changed):
         return None
     return {k: v for k, v in found.items() if k != "note"}, found["note"]
@@ -215,19 +267,34 @@ def promotion_refusal(concept: str, sweep_run: str, note: str) -> str:
 
 
 def restore_step(mark: dict) -> str:
-    """How to put the original files back (cross-engine text)."""
+    """How to put the original inputs back (cross-engine text)."""
     files: list = []
+    pin = None
     for change in mark["changed"]:
+        if change["input"] == MODEL:
+            pin = f"pin the study to commit {change['then']} of {change['model']}"
+            continue
         said = f"{change['file']} (sha256 {change['then']})"
         if said not in files:
             files.append(said)
-    return ("to score every cell on the original, first restore "
-            + " and ".join(files))
+    steps = ["restore " + " and ".join(files)] if files else []
+    return ("to score every cell on the original, first "
+            + " and ".join([*steps, pin] if pin else steps))
+
+
+def _pin_command(name: str, mark: dict) -> str:
+    commit = next((c["then"] for c in mark["changed"] if c["input"] == MODEL), None)
+    if commit is None:
+        return ""
+    # On the engine the phrase begins with where the command is run.
+    return (", " if vocabulary.surface() == vocabulary.ENGINE else ", with ") \
+        + vocabulary.authoring(f"experiment pin-revision {name} {commit}")
 
 
 def promotion_repair(name: str, concept: str, sweep_run: str, mark: dict) -> str:
     engine = vocabulary.ENGINE_PROGRAM
-    return (f"sweep again, so every cell is scored on one version ({restore_step(mark)}): "
+    return (f"sweep again, so every cell is scored on one version ({restore_step(mark)}"
+            f"{_pin_command(name, mark)}): "
             f"{engine} experiment sweep {name} && "
             f"{engine} experiment promote {name} {concept}; or promote a cell of this "
             f"sweep by hand, with your reason: {engine} experiment promote {name} "
