@@ -73,17 +73,21 @@ def sweep_judging_manifest(runs_root: str, sweep_run: str) -> dict | None:
 
 
 
-def find_judgment_run(name: str, sweep_run: str,
-                       root: str | None) -> tuple[str, dict] | None:
-    """``(run_dir, VERIFIED marker)`` of the completed judgment run for
-    ``sweep_run``, else None. A candidate that fails verification RAISES —
-    silently ignoring a corrupt canonical record would re-run judging on
-    top of it."""
-    runs_root = paths.runs_directory(root)
+def accepted_judgments(name: str, sweep_run: str, runs_root: str) -> list[tuple[str, dict]]:
+    """Every ``(run_dir, VERIFIED marker)`` that completes ``sweep_run``, in
+    name order. There should be one; a writer stopped for longer than its
+    claim lasts can leave a second. The rule for more than one is
+    :func:`find_judgment_run`'s, and every reader uses it.
+
+    A candidate that fails verification RAISES when no verified one comes
+    before it: silently ignoring a corrupt canonical record would re-run
+    judging on top of it. After a verified one it is no accepted judgment,
+    and is passed over. Swift twin: ``AgentPromotion.acceptedJudgments``."""
     try:
         entries = sorted(os.listdir(runs_root))
     except OSError:
-        return None
+        return []
+    found: list[tuple[str, dict]] = []
     for entry in entries:
         src = os.path.join(runs_root, entry, "judgment-source.json")
         if not os.path.exists(src):
@@ -104,11 +108,147 @@ def find_judgment_run(name: str, sweep_run: str,
         if marker.get("sweepRun") != sweep_run:
             continue
         run_dir = os.path.join(runs_root, entry)
-        verify_judgment_marker(
-            run_dir, marker, name=name,
-            sweep_jm=sweep_judging_manifest(runs_root, sweep_run))
-        return run_dir, marker
-    return None
+        try:
+            verify_judgment_marker(
+                run_dir, marker, name=name,
+                sweep_jm=sweep_judging_manifest(runs_root, sweep_run))
+        except ValueError:
+            if found:
+                continue
+            raise
+        found.append((run_dir, marker))
+    return found
+
+
+def _recommendations(run_dir: str) -> dict:
+    try:
+        with open(os.path.join(run_dir, "recommendations.json"),
+                  encoding="utf-8") as handle:
+            found = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _outcome(entry):
+    """What two judgments must share to agree on a concept: the winning cell
+    and its scores, or the reason no cell won."""
+    if isinstance(entry, dict):
+        return tuple(entry.get(key) for key in ("winningCell", "metrics", "control"))
+    return entry if isinstance(entry, str) else None
+
+
+def _number_text(value) -> str:
+    """The shortest text that reads back as the same number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return "?"
+    return repr(float(value))
+
+
+def _said(entry) -> str:
+    """One judgment's result for a concept, in words."""
+    if isinstance(entry, str):
+        return f"no cell won ({entry})"
+    if not isinstance(entry, dict):
+        return "nothing is recorded"
+    cell = entry.get("winningCell")
+    cell = cell if isinstance(cell, dict) else {}
+    layer = _number_text(cell.get("layer"))
+    metrics = entry.get("metrics")
+    score = metrics.get("judgeScore") if isinstance(metrics, dict) else None
+    return (f"L{layer[:-2] if layer.endswith('.0') else layer} "
+            f"α{_number_text(cell.get('alpha'))} (judgeScore {_number_text(score)})")
+
+
+class ConflictingJudgments(ValueError):
+    """A sweep has more than one accepted judgment and they disagree, so none
+    is used automatically. All are kept as they are; a person chooses.
+    ``judgments`` is ``[(judgment run, its recommendations)]``."""
+
+    def __init__(self, sweep_run: str, judgments: list[tuple[str, dict]]):
+        self.sweep_run = sweep_run
+        self.judgments = judgments
+        super().__init__(self.sentence())
+
+    def concepts(self) -> list[str]:
+        """The concepts they disagree on."""
+        every = sorted({concept for _, entries in self.judgments for concept in entries})
+        return [concept for concept in every
+                if any(_outcome(entries.get(concept))
+                       != _outcome(self.judgments[0][1].get(concept))
+                       for _, entries in self.judgments[1:])]
+
+    def sentence(self, subject: str | None = None) -> str:
+        """Every folder, and what each says. Swift twin:
+        ``AgentPromotion.JudgmentConflict.sentence``."""
+        differing = self.concepts()
+        said = [(run, ", and ".join(f"for '{concept}': {_said(entries.get(concept))}"
+                                    for concept in differing))
+                for run, entries in self.judgments]
+        same = " (the recorded scores differ)" if len({text for _, text in said}) == 1 else ""
+        subject = subject or f"sweep run '{self.sweep_run}'"
+        return (f"{subject} has {len(said)} accepted "
+                "judgments, and they disagree: "
+                + "; ".join(f"judgment run '{run}' says {text}" for run, text in said)
+                + same)
+
+    def cells(self, concept: str) -> list[tuple]:
+        """The ``(layer, alpha)`` each judgment chose for ``concept``, without
+        repeats."""
+        out: list[tuple] = []
+        for _, entries in self.judgments:
+            entry = entries.get(concept)
+            cell = entry.get("winningCell") if isinstance(entry, dict) else None
+            if isinstance(cell, dict) and (cell.get("layer"), cell.get("alpha")) not in out:
+                out.append((cell.get("layer"), cell.get("alpha")))
+        return out
+
+
+def conflict_among(sweep_run: str, found: list) -> ConflictingJudgments | None:
+    """The disagreement among a sweep's :func:`accepted_judgments`, or None."""
+    if len(found) < 2:
+        return None
+    conflict = ConflictingJudgments(
+        sweep_run, [(os.path.basename(run_dir), _recommendations(run_dir))
+                    for run_dir, _ in found])
+    return conflict if conflict.concepts() else None
+
+
+def find_judgment_run(name: str, sweep_run: str,
+                       root: str | None) -> tuple[str, dict] | None:
+    """``(run_dir, VERIFIED marker)`` of the completed judgment run for
+    ``sweep_run``, else None: the one rule every reader of a judged sweep
+    uses. Several that agree on every concept count as the earliest
+    (:func:`duplicates_note` says so); several that disagree RAISE
+    :class:`ConflictingJudgments`, and so does a candidate that fails
+    verification (:func:`accepted_judgments`)."""
+    found = accepted_judgments(name, sweep_run, paths.runs_directory(root))
+    if not found:
+        return None
+    conflict = conflict_among(sweep_run, found)
+    if conflict is not None:
+        raise conflict
+    return found[0]
+
+
+def duplicates_note(name: str, sweep_run, root: str | None) -> str | None:
+    """What is said of a sweep with more than one accepted judgment, or None:
+    which one counts where they agree, else the conflict. Never raises."""
+    if not isinstance(sweep_run, str) or not sweep_run:
+        return None
+    try:
+        find_judgment_run(name, sweep_run, root)
+        found = accepted_judgments(name, sweep_run, paths.runs_directory(root))
+    except ConflictingJudgments as conflict:
+        return str(conflict)
+    except ValueError:
+        return None
+    if len(found) < 2:
+        return None
+    runs = [os.path.basename(run_dir) for run_dir, _ in found]
+    return (f"sweep run '{sweep_run}' has {len(runs)} accepted judgments, and they agree: "
+            + ", ".join(f"'{run}'" for run in runs)
+            + f". The earliest, '{runs[0]}', is the one used")
 
 
 

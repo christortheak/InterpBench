@@ -18,6 +18,9 @@ import Testing
             var judgmentRun: String?
             var reason: String?
             var winningCell: Cell?
+            var byHand: String?
+            var note: String?
+            var condition: String?
         }
         struct Case: Decodable { var label: String; var files: [String: String]; var expect: Expect }
         struct Note: Decodable { var label: String; var files: [String: String]; var note: String? }
@@ -51,7 +54,7 @@ import Testing
 
     @Test func aCompletionIsReadAsTheContractSays() throws {
         let contract = try contract()
-        #expect(contract.cases.count >= 19)
+        #expect(contract.cases.count >= 26)
         for entry in contract.cases {
             try withRuns(entry.files) {
                 let own = try #require(
@@ -65,6 +68,10 @@ import Testing
                     try AgentPromotion.settledEntry(
                         experiment: contract.experiment, concept: contract.concept,
                         sweepRun: contract.sweepRun, entry: own, byHand: byHand, pinned: false)
+                }
+                func note() -> String? {
+                    AgentPromotion.duplicatesNote(
+                        experiment: contract.experiment, sweepRun: contract.sweepRun)
                 }
                 if entry.expect.outcome == "refused" {
                     do {
@@ -81,9 +88,34 @@ import Testing
                         Issue.record("\(entry.label): by hand claims a selection")
                         return
                     }
-                    #expect(said.hasPrefix(AgentPromotion.awaitingJudgment), "\(entry.label)")
+                    guard let words = entry.expect.byHand else {
+                        #expect(said.hasPrefix(AgentPromotion.awaitingJudgment), "\(entry.label)")
+                        return
+                    }
+                    // Accepted judgments that disagree: the certificate's
+                    // words, the note, and what a draft condition from this
+                    // sweep is told.
+                    #expect(said == words, "\(entry.label)")
+                    #expect(note() == entry.expect.note, "\(entry.label)")
+                    let selection = JSONValue.object([
+                        "sweepRun": .string(contract.sweepRun),
+                        "devAnswers": .object(["answered": .number(1)]),
+                    ])
+                    #expect(
+                        HeldSweepConditions.conditionOutcome(
+                            selection: selection, concept: contract.concept) == .conflicting,
+                        "\(entry.label)")
+                    let finding = HeldSweepConditions.Finding(
+                        condition: "\(contract.concept)-recommended", concept: contract.concept,
+                        layer: 2, alpha: 0.4, sweepRun: contract.sweepRun, outcome: .conflicting,
+                        conflict: HeldSweepConditions.judgmentConflict(
+                            selection: selection, concept: contract.concept))
+                    #expect(
+                        HeldSweepConditions.heldSentence(finding) == entry.expect.condition,
+                        "\(entry.label)")
                     return
                 }
+                #expect(note() == entry.expect.note, "\(entry.label)")
                 let settled = try settle(byHand: false)
                 #expect(settled.judged?.judgmentRun == entry.expect.judgmentRun, "\(entry.label)")
                 switch settled.entry {
@@ -101,7 +133,7 @@ import Testing
 
     @Test func theNoteIsTheContracts() throws {
         let contract = try contract()
-        #expect(contract.notes.count >= 10)
+        #expect(contract.notes.count >= 11)
         for entry in contract.notes {
             try withRuns(entry.files) {
                 #expect(

@@ -63,6 +63,11 @@ def run(name: str, prompts_file: str | None = None, root: str | None = None,
     # the queue, loaded a 27B model, and only then refused).
     study_admission.refuse_settings(manifest, root)
     study_admission.verify_or_warn(manifest, root)
+    # A condition whose sweep has accepted judgments that disagree: said, never
+    # refused here (freeze refuses it).
+    from . import held_sweep_conditions
+    for note in held_sweep_conditions.run_advisories(manifest.raw, root):
+        _log(f"⚠︎ {note}")
     # SAE latent conditions (proposal r2 §8 P2-9): validate the declaration and
     # refuse the study kinds whose loop cannot arm one, BEFORE the model loads.
     # The modelOutput path materializes them inside _run_impl.

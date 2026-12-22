@@ -364,6 +364,12 @@ public enum AgentPromotion {
             log("⚠︎ \(line)")
             note(line)
         }
+        // More than one accepted judgment of the sweep: which one counts, or,
+        // for a promotion by hand, that they disagree.
+        if let line = Self.duplicatesNote(experiment: experimentName, sweepRun: restsOn) {
+            log("⚠︎ \(line)")
+            note(line)
+        }
         // A sweep whose baseline was generated again at a resume says so on
         // its recommendation: a mark, never a gate, and the agent carries it.
         // Only the server engine resumes a sweep, so only it writes the mark

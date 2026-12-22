@@ -314,6 +314,22 @@ class _UnusableCompletion(PromoteError):
                     + _sweep_again_repair(name, concept)))
 
 
+class _ConflictingCompletion(PromoteError):
+    """A sweep has accepted judgments that disagree
+    (``judgment_evidence.ConflictingJudgments``). ``pinned``: the request
+    named the sweep run, so its repair does."""
+
+    def __init__(self, conflict, name: str, concept: str, root, *, pinned: bool = False):
+        from . import held_sweep_conditions
+        self.conflict = conflict
+        super().__init__(
+            f"promote: {conflict}, so none of them is used automatically for '{concept}'",
+            gate=lifecycle_gates.PROMOTION_EVIDENCE,
+            repair=held_sweep_conditions.conflict_choices(
+                name, concept, conflict, root,
+                sweep_run=conflict.sweep_run if pinned else None))
+
+
 def awaiting_judgment(entry) -> bool:
     """Whether a sweep run's own entry for a concept says its packets were
     emitted for judging elsewhere."""
@@ -328,11 +344,13 @@ def completed_judgment(name: str, concept: str, sweep_run: str,
     The judgment run is the one the draft's projection uses, chosen and
     verified by the same function (``judgment_evidence.find_judgment_run``).
     One that names this sweep and does not verify is refused, never read as
-    absent. The entry is a selection block, or the reason nothing was
+    absent, and so are several that disagree. The entry is a selection block, or the reason nothing was
     selected. Swift twin: ``AgentPromotion.completedJudgment``."""
     from . import judgment_evidence
     try:
         found = judgment_evidence.find_judgment_run(name, sweep_run, root)
+    except judgment_evidence.ConflictingJudgments as conflict:
+        raise _ConflictingCompletion(conflict, name, concept, root) from None
     except ValueError as exc:
         raise _UnusableCompletion(sweep_run, name, concept, str(exc)) from exc
     if found is None:
@@ -388,13 +406,18 @@ def _settled_entry(name: str, concept: str, sweep_run: str, entry, root, *,
     """``(entry, judgment run)``: a sweep run's entry for the concept, or, for
     a deferred sweep, the entry of the judgment run that completed it.
 
-    A sweep still awaiting judgment, and one whose completion does not verify,
-    are refused; by hand (an explicit cell) neither stops a person, and the
-    entry says what was there instead."""
+    A sweep still awaiting judgment, one whose completion does not verify, and
+    one whose completions disagree are refused; by hand (an explicit cell)
+    none of these stops a person, and the entry says what was there instead."""
     if not awaiting_judgment(entry):
         return entry, None
     try:
         found = completed_judgment(name, concept, sweep_run, root)
+    except _ConflictingCompletion as refused:
+        if not by_hand:
+            raise _ConflictingCompletion(refused.conflict, name, concept, root,
+                                         pinned=pinned) from None
+        return f"conflicting judgments: {refused.conflict}", None
     except _UnusableCompletion as unusable:
         if not by_hand:
             raise
@@ -475,6 +498,8 @@ def _why_not_used(name: str, concept: str, newer: str, runs_root: str,
     if awaiting_judgment(entry):
         try:
             found = completed_judgment(name, concept, newer, root)
+        except _ConflictingCompletion:
+            return "its accepted judgments disagree"
         except PromoteError:
             return "the judgment that completed it could not be verified"
         if found is None:
@@ -1041,6 +1066,13 @@ def _mint(manifest, ref, name: str, concept: str, *, layer: int,
     if since.outcome == recipe_since_sweep.CANNOT_TELL:
         notes.append(recipe_since_sweep.cannot_tell_note(concept, since))
         log(f"⚠︎ {notes[-1]}")
+    # More than one accepted judgment of the sweep: which one counts, or, for a
+    # promotion by hand, that they disagree.
+    from . import judgment_evidence
+    judgments = judgment_evidence.duplicates_note(name, rests_on, root)
+    if judgments is not None:
+        notes.append(judgments)
+        log(f"⚠︎ {judgments}")
     # A sweep whose baseline was generated again at a resume says so on its
     # recommendation: a mark, never a gate, and the agent carries it.
     from . import sweep_baseline

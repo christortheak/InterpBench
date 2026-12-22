@@ -343,30 +343,27 @@ def test_a_damaged_marker_elsewhere_is_passed_over(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("route", ROUTES)
-def test_the_canonical_judgment_run_is_the_one_used(tmp_path, monkeypatch, route):
-    """A second judgment run of the same sweep, valid in itself, that selects
-    another cell: the one completion treats as canonical is used."""
+def test_of_judgment_runs_that_agree_the_earliest_is_used(tmp_path, monkeypatch, route):
+    """A second judgment run of the same sweep, valid in itself, with the same
+    winner and scores. Ones that disagree are
+    ``test_judgments_of_one_sweep_that_disagree.py``'s."""
     root = str(tmp_path)
     run_dir = _emitted(root, "two", monkeypatch)
     judgment_dir = _complete(root, "two", run_dir)
     second = os.path.join(root, "runs", "20991231T000000000-exp-two-sweep-judgment")
     shutil.copytree(judgment_dir, second)
     recommendations = _json(second, "recommendations.json")
-    cell = recommendations["fear"]["winningCell"]
-    other = {"layer": 2, "alpha": next(a for a in (0.2, 0.4) if a != cell["alpha"])}
-    recommendations["fear"].update(winningCell=other,
-                                   judgmentRun=os.path.basename(second))
+    recommendations["fear"].update(judgmentRun=os.path.basename(second))
     body = json.dumps(recommendations).encode()
     with open(os.path.join(second, "recommendations.json"), "wb") as handle:
         handle.write(body)
     _alter_marker(second, recommendationsSha256=hashlib.sha256(body).hexdigest())
-    from steerlab_server.experiment import judgment_evidence
-    canonical, _ = judgment_evidence.find_judgment_run(
-        "two", os.path.basename(run_dir), root)
-    promotion = _route(route, "two", run_dir, root)["variant"]["promotion"]
-    assert promotion["judgmentRun"] == os.path.basename(canonical) \
-        == os.path.basename(judgment_dir)
-    assert promotion["winningCell"] == cell
+    out = _route(route, "two", run_dir, root)
+    promotion = out["variant"]["promotion"]
+    assert promotion["judgmentRun"] == os.path.basename(judgment_dir)
+    assert promotion["winningCell"] == recommendations["fear"]["winningCell"]
+    [note] = [n for n in out["notes"] if "accepted judgments" in n]
+    assert "they agree" in note and os.path.basename(second) in note
 
 
 def test_a_study_changed_since_the_sweep_is_still_refused(tmp_path, monkeypatch):

@@ -45,6 +45,11 @@ HELD = "held"
 #: block carries neither a marker nor answer counts: nothing can be checked,
 #: and nothing is guessed.
 UNCHECKED = "unchecked"
+#: The sweep has more than one accepted judgment and they disagree
+#: (``judgment_evidence.ConflictingJudgments``).
+CONFLICTING = "conflicting"
+#: The outcomes freeze refuses.
+REFUSED = (HELD, CONFLICTING)
 
 #: What a person writes in place of the reason a promotion by hand asks for.
 REASON_PLACEHOLDER = "<why accept this cell, given how it was scored>"
@@ -79,13 +84,15 @@ def projection_held(block, run_directory: str) -> bool:
 @dataclass(frozen=True)
 class DraftFinding:
     """One condition of a draft that carries a sweep's selection and is held
-    back (:data:`HELD`) or cannot be checked (:data:`UNCHECKED`)."""
+    back (:data:`HELD`, or :data:`CONFLICTING` with the ``conflict``) or
+    cannot be checked (:data:`UNCHECKED`)."""
     condition: str
     concept: str
     layer: object
     alpha: object
     sweep_run: str | None
     outcome: str
+    conflict: object = None
 
 
 def _number(value):
@@ -208,9 +215,30 @@ def _completed_block(selection: dict, concept: str, snapshot: dict, root) -> dic
     return selection
 
 
+def judgment_conflict(selection: dict, concept: str, root):
+    """The ``judgment_evidence.ConflictingJudgments`` of the deferred sweep a
+    condition's ``selection`` rests on, for the study the sweep run's snapshot
+    names, or None. Swift twin: ``HeldSweepConditions.judgmentConflict``."""
+    from . import judgment_evidence, promote
+    run_block, snapshot, _ = promote.sweep_run_answer_inputs(selection, concept, root)
+    study = (snapshot or {}).get("name")
+    if isinstance(run_block, dict) or not isinstance(study, str) or not study:
+        return None
+    try:
+        judgment_evidence.find_judgment_run(study, selection["sweepRun"], root)
+    except judgment_evidence.ConflictingJudgments as conflict:
+        return conflict
+    except ValueError:  # one that does not verify decides nothing here
+        return None
+    return None
+
+
 def condition_outcome(selection: dict, concept: str, root, draft=None) -> str | None:
-    """:data:`HELD`, :data:`UNCHECKED`, or None (nothing to say) for one
-    condition's ``selection`` block.
+    """:data:`CONFLICTING`, :data:`HELD`, :data:`UNCHECKED`, or None (nothing
+    to say) for one condition's ``selection`` block.
+
+    A sweep whose accepted judgments disagree has no recommendation, whatever
+    the draft's own block says: that is asked first.
 
     The same decision promotion makes. A marker on the block itself (or on
     the sweep run's own entry) holds it wherever the run is. Otherwise the
@@ -222,6 +250,8 @@ def condition_outcome(selection: dict, concept: str, root, draft=None) -> str | 
     reasoning: a study that does not reason was never scored on answers, so
     there is nothing to check."""
     from . import promote
+    if judgment_conflict(selection, concept, root) is not None:
+        return CONFLICTING
     run_block, snapshot, substrate = promote.sweep_run_answer_inputs(selection, concept, root)
     marked = promote.answer_rules_decision(selection, None, None)["scoredBefore"] or (
         isinstance(run_block, dict)
@@ -267,7 +297,8 @@ def draft_findings(d: dict, root) -> list[DraftFinding]:
         findings.append(DraftFinding(
             condition=str(condition["name"]), concept=concept, layer=layer,
             alpha=alpha, sweep_run=run if isinstance(run, str) and run else None,
-            outcome=outcome))
+            outcome=outcome, conflict=judgment_conflict(selection, concept, root)
+            if outcome == CONFLICTING else None))
     return findings
 
 
@@ -337,8 +368,53 @@ def sweep_again(name: str) -> str:
     return vocabulary.study_verb("sweep", name)
 
 
+def _for_each(cells: list, command) -> str:
+    """``command(layer, alpha)`` for each cell, saying which where there are
+    several."""
+    if len(cells) == 1:
+        return command(*cells[0])
+    return ", or ".join(f"for {_cell(layer, alpha)}: {command(layer, alpha)}"
+                        for layer, alpha in cells)
+
+
+def conflict_choices(name: str, concept: str, conflict, root, *,
+                     sweep_run: str | None = None, promoting: bool = True) -> str:
+    """The ways to settle by hand what disagreeing judgments do not:
+    ``sweep_run`` as :func:`promote_by_hand` takes it; ``promoting`` is false
+    where a promotion would be refused. A study that is no longer a draft takes
+    no condition."""
+    cells = conflict.cells(concept) or [(None, None)]
+    ways = []
+    if promoting:
+        ways.append("promote it to an agent by hand, with your reason: "
+                    + _for_each(cells, lambda layer, alpha: promote_by_hand(
+                        name, concept, layer, alpha, sweep_run)))
+    if is_draft(name, root):
+        ways.append("declare it as your own condition: "
+                    + _for_each(cells, lambda layer, alpha: declare_own(
+                        name, concept, layer, alpha)))
+    ways.append("sweep again, and judge the new run: " + sweep_again(name))
+    return (f"choose the cell for '{concept}' yourself: "
+            + "; or ".join(f"({letter}) {way}" for letter, way in zip("abc", ways)))
+
+
+def is_draft(name: str, root) -> bool:
+    """Whether the study still takes a condition; a study that cannot be read
+    is not said to be frozen."""
+    from . import experiment_store
+    try:
+        return (experiment_store.load_raw(name, root).get("status") or "draft") == "draft"
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
 def held_sentence(finding: DraftFinding) -> str:
     run = f", sweep run '{finding.sweep_run}'" if finding.sweep_run else ""
+    if finding.conflict is not None:
+        return (f"condition '{finding.condition}' is a sweep's recommendation for "
+                f"'{finding.concept}' ({_cell(finding.layer, finding.alpha)}{run}), and "
+                + finding.conflict.sentence("that sweep")
+                + ", so its winner is not used automatically")
     return (f"condition '{finding.condition}' is a sweep's recommendation for "
             f"'{finding.concept}' ({_cell(finding.layer, finding.alpha)}{run}), and "
             "that sweep's grid was scored, in whole or in part, before the answer "
@@ -348,6 +424,19 @@ def held_sentence(finding: DraftFinding) -> str:
 
 def choices(name: str, finding: DraftFinding) -> str:
     """The three ways forward for one held condition."""
+    if finding.conflict is not None:
+        cells = [(finding.layer, finding.alpha)]
+        cells += [c for c in finding.conflict.cells(finding.concept) if c not in cells]
+        return (f"for condition '{finding.condition}', choose one: (a) declare the cell "
+                "you choose as your own condition under the same name, which replaces the "
+                "sweep's condition and its selection: "
+                + _for_each(cells, lambda layer, alpha: declare_own(
+                    name, finding.concept, layer, alpha))
+                + "; (b) promote the cell you choose to an agent by hand, with your "
+                "reason, and run the agent: "
+                + _for_each(cells, lambda layer, alpha: promote_by_hand(
+                    name, finding.concept, layer, alpha))
+                + "; or (c) sweep again, and judge the new run: " + sweep_again(name))
     return (f"for condition '{finding.condition}', choose one: (a) declare the "
             "cell as your own condition under the same name, which replaces the "
             "sweep's condition and its selection: "
@@ -375,6 +464,19 @@ def verify_advisory(name: str, finding: DraftFinding) -> str:
     """What ``verify`` says of a held condition in a draft."""
     return (held_sentence(finding) + f". Freeze refuses it (gate '{GATE}'): "
             + choices(name, finding))
+
+
+def run_advisories(d: dict, root) -> list[str]:
+    """What a run of the DRAFT ``d`` says of a condition whose sweep has
+    judgments that disagree. The run goes ahead: a draft's is exploratory.
+    Never raises. Swift twin: ``HeldSweepConditions.runAdvisories``."""
+    try:
+        name = str(d.get("name") or "?")
+        return [held_sentence(finding) + ". This draft's run goes ahead with it, as "
+                f"exploration; freeze refuses it (gate '{GATE}'): " + choices(name, finding)
+                for finding in draft_findings(d, root) if finding.outcome == CONFLICTING]
+    except Exception:  # noqa: BLE001 — a note never stops a run
+        return []
 
 
 def unchecked_advisory(name: str, finding: DraftFinding) -> str:
@@ -519,12 +621,13 @@ def not_yet_written(name: str, concept: str, layer, alpha, sweep_run: str) -> st
 
 
 def earlier_choice_stands(concept: str, standing: dict, sweep_run: str,
-                          held: bool) -> str:
+                          held: bool, conflicting: bool = False) -> str:
     """This sweep gave the draft nothing for ``concept``, and another sweep's
     recommendation is still there."""
     other = (standing.get("selection") or {}).get("sweepRun")
     which = "an earlier" if str(other) < sweep_run else "a later"
-    why = ("its recommendation is held back by the answer rules" if held
+    why = ("its accepted judgments disagree" if conflicting
+           else "its recommendation is held back by the answer rules" if held
            else "it selected no cell")
     return (f"⚠︎ sweep run '{sweep_run}' gave the draft nothing for '{concept}' "
             f"({why}), so condition '{concept}-recommended' "
@@ -622,9 +725,10 @@ def draft_notes(name: str, recommendations, sweep_run: str, root,
 
 
 def _later_decision(name: str, concept: str, sweep_run: str, root):
-    """``(run, held)`` for the newest sweep of study ``name`` after
-    ``sweep_run`` that decided ``concept``, when it gave the draft nothing
-    (it selected no cell, or its result is held back); else None."""
+    """``(run, held, conflicting)`` for the newest sweep of study ``name``
+    after ``sweep_run`` that decided ``concept``, when it gave the draft
+    nothing (it selected no cell, its result is held back, or its accepted
+    judgments disagree); else None."""
     from . import judgment_evidence, paths, run_epoch
     runs_root = paths.runs_directory(root)
     try:
@@ -645,14 +749,16 @@ def _later_decision(name: str, concept: str, sweep_run: str, root):
         if isinstance(entry, str) and entry.startswith(AWAITING):
             try:
                 judged = judgment_evidence.find_judgment_run(name, run, root)
+            except judgment_evidence.ConflictingJudgments:
+                return run, False, True
             except ValueError:  # an unverified judgment decides nothing
                 judged = None
             entry = (_read_object(os.path.join(judged[0], "recommendations.json"))
                      or {}).get(concept) if judged else None
         if isinstance(entry, str):
-            return run, False
+            return run, False, False
         if isinstance(entry, dict):
-            return (run, True) if projection_held(entry, directory) else None
+            return (run, True, False) if projection_held(entry, directory) else None
     return None
 
 
@@ -692,7 +798,7 @@ def verify_advisories(name: str, d: dict, root) -> list[tuple[str, str]]:
     never a refusal there (freeze is where a held condition is refused)."""
     out: list[tuple[str, str]] = []
     for finding in draft_findings(d, root):
-        if finding.outcome == HELD:
+        if finding.outcome in REFUSED:
             out.append((HELD_ADVISORY, verify_advisory(name, finding)))
         else:
             out.append((UNCHECKED_ADVISORY, unchecked_advisory(name, finding)))

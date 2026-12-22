@@ -38,7 +38,10 @@ def complete_judgment(name, rest, *, root, sweep, load_judgments):
                          state='blocked', exit_code=64, code='invalidJudgmentInput', repair_action=repair)
     try:
         lookup = judgment_evidence.find_judgment_run if sweep else judgment_evidence.find_evaluate_judgment_run
-        existing = lookup(name, awaiting, root)
+        try:
+            existing = lookup(name, awaiting, root)
+        except judgment_evidence.ConflictingJudgments:
+            existing = None  # the completion below refuses it, with the choices
         before = experiment_store.load_raw(name, root).source_digest
         if sweep:
             output = tasks.complete_sweep_judgment(name, awaiting, rows, root=root)
