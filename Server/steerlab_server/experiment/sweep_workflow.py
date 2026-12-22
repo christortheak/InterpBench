@@ -448,7 +448,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             model_id=manifest.model_id, revision=manifest.model_revision,
             concepts=list(bundles), precision=manifest.dtype,
             row_concepts=[r.get("concept") for r in resumed_rows],
-            metric=objective.metric, markers_pinned=bool(manifest.markers_hash))
+            metric=objective.metric, markers_pinned=bool(manifest.markers_hash),
+            finished=resumed_recommendations)
         if inputs.every_change():
             _log("⚠︎ INPUTS CHANGED SINCE THE CHECKPOINT: "
                  + ", ".join(sweep_inputs.change_words(c) for c in inputs.every_change())

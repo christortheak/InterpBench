@@ -22,14 +22,23 @@ public struct MarkerRubric: Sendable {
     let characterScalars: Set<Unicode.Scalar>
 
     public init?(directory: URL) {
+        guard let data = Self.data(directory: directory) else { return nil }
+        self.init(data: data)
+    }
+
+    /// The bytes of a concept's marker file, or nil where it has none.
+    static func data(directory: URL) -> Data? {
+        try? Data(contentsOf: directory.appending(component: "markers.json"))
+    }
+
+    /// The rubric in a `markers.json`'s bytes, for a caller that also records
+    /// which bytes it scored with. Python twin: `MarkerRubric.from_bytes`.
+    init?(data: Data) {
         struct File: Decodable {
             var words: [String]?
             var characters: String?
         }
-        let url = directory.appending(component: "markers.json")
-        guard let data = try? Data(contentsOf: url),
-            let file = try? JSONDecoder().decode(File.self, from: data)
-        else { return nil }
+        guard let file = try? JSONDecoder().decode(File.self, from: data) else { return nil }
         // The characters are normalized as ONE string first, so a character
         // written decomposed in the file ("e" + combining acute) is "é".
         self.init(

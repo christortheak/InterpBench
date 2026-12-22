@@ -34,6 +34,9 @@ enum SelectionInputs {
         /// putting the original bytes back is not enough (another path, or a
         /// hash the draft pins).
         var flag: String?
+        /// The same for choice prompts, which the sweep's selection names: the
+        /// step that names the original again.
+        var selectionStep: String?
     }
 
     enum Comparison: Equatable, Sendable {
@@ -75,18 +78,30 @@ enum SelectionInputs {
     static let reasonPlaceholder = "<why this strength, given the files changed>"
 
     /// What this engine's sweep records when it starts: the two files every
-    /// cell is scored on and, by concept, the files that decide the objective
-    /// (`liveScoring`). Server twin: `sweep_inputs.record`, whose model commit
-    /// this engine's load cannot say.
+    /// cell is scored on and, by concept, the file that decides the objective.
+    /// `markers` (the bytes of each concept's marker file, absent where it has
+    /// none) and `choices` are what the sweep scores with, so nothing is read
+    /// again here. Server twin: `sweep_inputs.record`, whose model commit this
+    /// engine's load cannot say.
     static func record(
         _ manifest: ExperimentManifest, _ spec: ExperimentManifest.SweepSpec,
-        devPromptsHash: String, batteryHash: String
+        devPromptsHash: String, batteryHash: String, markers: [String: Data],
+        choices: [String: SweepSelectionRule.ChoiceSet] = [:]
     ) -> [String: Any] {
         var scoring: [String: Any] = [:]
-        for concept in manifest.concepts {
-            let found = liveScoring(manifest, concept.name)
-            if found.isEmpty { continue }
-            scoring[concept.name] = found.mapValues { value -> Any in
+        for concept in manifest.concepts.map(\.name) {
+            let found: [String: JSONValue]
+            switch metric(manifest) {
+            case "markerDensity":
+                found = entry(
+                    "markers", ExperimentStore.markersRelativePath(concept: concept),
+                    markers[concept].map(ExperimentStore.sha256Hex))
+            case "logprobShift":
+                guard let chosen = choices[concept] else { continue }
+                found = entry("choicePrompts", chosen.file, chosen.hash)
+            default: continue
+            }
+            scoring[concept] = found.mapValues { value -> Any in
                 if case .string(let text) = value { return text }
                 return NSNull()
             }
@@ -97,6 +112,18 @@ enum SelectionInputs {
         ]
         if !scoring.isEmpty { record["scoring"] = scoring }
         return record
+    }
+
+    private static func metric(_ manifest: ExperimentManifest) -> String {
+        manifest.sweep?.selection?.objective?.metric ?? "markerDensity"
+    }
+
+    /// One scoring file, in the shape a record holds; a null hash means no
+    /// such file.
+    private static func entry(_ key: String, _ file: String, _ hash: String?)
+        -> [String: JSONValue]
+    {
+        ["\(key)File": .string(file), "\(key)Hash": hash.map(JSONValue.string) ?? .null]
     }
 
     private static func object(_ data: Data?) -> [String: JSONValue]? {
@@ -121,36 +148,38 @@ enum SelectionInputs {
     static func liveScoring(
         _ manifest: ExperimentManifest, _ concept: String
     ) -> [String: JSONValue] {
-        func digest(_ file: String) -> JSONValue {
-            (try? Data(contentsOf: ExperimentStore.resolveProjectPath(file)))
-                .map { .string(ExperimentStore.sha256Hex($0)) } ?? .null
+        func present(_ key: String, _ file: String) -> [String: JSONValue] {
+            entry(
+                key, file,
+                (try? Data(contentsOf: ExperimentStore.resolveProjectPath(file)))
+                    .map(ExperimentStore.sha256Hex))
         }
-        switch manifest.sweep?.selection?.objective?.metric ?? "markerDensity" {
+        switch metric(manifest) {
         case "markerDensity":
-            let file = ExperimentStore.markersRelativePath(concept: concept)
-            return ["markersFile": .string(file), "markersHash": digest(file)]
+            return present("markers", ExperimentStore.markersRelativePath(concept: concept))
         case "logprobShift":
             guard let sweep = manifest.sweep,
-                let entry = ExperimentStore.sweepChoicePinEntries(sweep).last(where: {
+                let chosen = ExperimentStore.sweepChoicePinEntries(sweep).last(where: {
                     $0.concept == nil || $0.concept == concept
                 })
             else { return [:] }
-            return [
-                "choicePromptsFile": .string(entry.file),
-                "choicePromptsHash": digest(entry.file),
-            ]
+            return present("choicePrompts", chosen.file)
         default:
             return [:]
         }
     }
 
     /// What the selection was scored on: the record written when the sweep
-    /// started, replaced by any a resume journaled before the first row. A
-    /// hash the sweep's own study pinned was enforced, and so is a record too.
+    /// started, replaced by any a resume journaled before the first row. Every
+    /// cell shares the baseline of the development prompts and the battery, so
+    /// for those it is the first row of any concept; for the concept's own
+    /// scoring files it is the concept's own first row, its baseline included,
+    /// as the server's `sweep_inputs.history` counts them. A hash the sweep's
+    /// own study pinned was enforced, and so is a record too.
     /// The development prompts are on the selection block itself, wherever
     /// the run is.
     private static func scoredOn(
-        _ selection: ExperimentManifest.SelectionProvenance
+        _ selection: ExperimentManifest.SelectionProvenance, _ concept: String
     ) -> [String: JSONValue] {
         var record: [String: JSONValue] = [:]
         func add(_ found: [String: JSONValue]) {
@@ -167,10 +196,18 @@ enum SelectionInputs {
             {
                 add(found)
             }
+            var scored = false
             for line in (read("sweep-progress.jsonl") ?? Data()).split(separator: UInt8(ascii: "\n")) {
                 guard let entry = object(Data(line)) else { continue }
-                if entry["kind"] == .string("row") { break }
-                if entry["kind"] == .string(recordKey) { add(entry) }
+                if entry["kind"] == .string("row") {
+                    scored = true
+                    if case .object(let row)? = entry["row"], row["concept"] == .string(concept) {
+                        break
+                    }
+                } else if entry["kind"] == .string(recordKey) {
+                    if !scored { add(entry) }
+                    record["scoring"] = entry["scoring"]
+                }
             }
         }
         if !selection.devPromptsHash.isEmpty {
@@ -202,7 +239,7 @@ enum SelectionInputs {
         guard manifest.status == .draft, let spec = manifest.sweep, let selection,
             ExperimentStore.conceptMachineryOperative(manifest)
         else { return .same }
-        let recorded = scoredOn(selection)
+        let recorded = scoredOn(selection, concept)
         var changes: [Change] = []
         var unrecorded: [String] = []
         for input in inputs {
@@ -220,7 +257,7 @@ enum SelectionInputs {
             changes.append(
                 Change(
                     words: input.words, file: file, now: now, fileThen: fileThen, then: then,
-                    flag: fileThen != nil && (pin != nil || file != fileThen) ? input.flag : nil))
+                    flag: pin != nil || (fileThen != nil && file != fileThen) ? input.flag : nil))
         }
         if case .object(let concepts)? = recorded["scoring"],
             case .object(let scored)? = concepts[concept]
@@ -231,14 +268,40 @@ enum SelectionInputs {
                 let fileKey = key.dropLast("Hash".count) + "File"
                 let (then, now) = (text(scored[key]), text(present))
                 guard then != now else { continue }
-                changes.append(
-                    Change(
-                        words: scoringWords, file: text(live[String(fileKey)]), now: now,
-                        fileThen: text(scored[String(fileKey)]), then: then))
+                let file = text(live[String(fileKey)])
+                var change = Change(
+                    words: scoringWords, file: file, now: now,
+                    fileThen: text(scored[String(fileKey)]), then: then)
+                if fileKey == "choicePromptsFile", then != nil, let original = change.fileThen,
+                    file != original
+                {
+                    change.selectionStep = nameChoicesAgain(
+                        manifest.name, concept, recorded, original)
+                }
+                changes.append(change)
             }
         }
         if !changes.isEmpty { return .different(changes) }
         return unrecorded.isEmpty ? .same : .notRecorded(unrecorded)
+    }
+
+    /// How the draft comes to name choice prompts `file` again, as the swept
+    /// study did: one file for the whole study, or one for each concept, which
+    /// no flag writes. Server twin: `selection_inputs._name_choices_again`.
+    private static func nameChoicesAgain(
+        _ name: String, _ concept: String, _ recorded: [String: JSONValue], _ file: String
+    ) -> String {
+        if case .object(let selection)? = recorded["selection"],
+            case .object(let objective)? = selection["objective"],
+            case .object(let files)? = objective["choicePromptsFiles"],
+            text(files[concept]) != nil
+        {
+            return "name \(file) for '\(concept)' again under choicePromptsFiles in the "
+                + "study's sweep selection"
+        }
+        return "name it in the sweep's selection again: steerlab-cli experiment "
+            + "set-sweep-selection \(name) --objective logprobShift --choice-prompts "
+            + ModelVariantArtifact.shellQuoted(file)
     }
 
     // MARK: - What is said (server twin: the same sentences, with this
@@ -278,7 +341,7 @@ enum SelectionInputs {
             } else {
                 gone.append(change.file ?? "")
             }
-            if let flag = change.flag, let file = change.fileThen {
+            if let flag = change.flag, let file = change.fileThen ?? change.file {
                 flags.append("\(flag) \(ModelVariantArtifact.shellQuoted(file))")
             }
         }
@@ -293,6 +356,7 @@ enum SelectionInputs {
                 "name it in the study again: steerlab-cli experiment set-sweep-grid \(name) "
                     + flags.joined(separator: " "))
         }
+        steps += changes.compactMap(\.selectionStep)
         return steps.joined(separator: ", and ")
     }
 

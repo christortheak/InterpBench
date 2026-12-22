@@ -24,7 +24,10 @@ adds a direction that is not the one the run kept (``sweep_vectors``):
   the result says so (:data:`NOT_RECORDED_KEY`).
 
 A change to an input every cell shares marks every concept; one to a single
-concept's own marks that concept (:meth:`History.of`).
+concept's own marks that concept (:meth:`History.of`). A concept whose winner
+was chosen before the pause has no cell left for its own files to change, so
+an edit to them is for promotion and freeze to find (``selection_inputs``), as
+it is after the sweep's end.
 
 A full commit the study pins cannot move, so nothing is said where the commit
 was not recorded; nor can a pinned precision. A hash the study itself pins is
@@ -266,12 +269,14 @@ def _recorded(run_directory: str, spec: dict, concepts) -> list:
 def history(run_directory: str, spec: dict, live: dict, rows: int, *,
             model_id: str = "", revision: str | None = None, concepts=(),
             precision: str | None = None, row_concepts=(),
-            metric: str | None = None, markers_pinned: bool = False) -> History:
+            metric: str | None = None, markers_pinned: bool = False,
+            finished=()) -> History:
     """Compare what the ``rows`` completed rows were scored on with ``live``
     (:func:`record`). ``model_id``, ``revision``, ``precision`` (its pin), and
     ``concepts`` are the study's own, ``metric`` is the sweep's objective,
     and ``markers_pinned`` says that the study pins its marker files;
-    ``row_concepts`` names each row's."""
+    ``row_concepts`` names each row's, and a concept in ``finished`` has no
+    cell left to score, so its own files are not compared with ``live``."""
     from .manifest import sweep_choice_pin_entries
     found = _recorded(run_directory, spec, concepts)
     changed, boundary, unrecorded, record_now = [], rows, [], False
@@ -324,7 +329,8 @@ def history(run_directory: str, spec: dict, live: dict, rows: int, *,
                 if concept in row_concepts[start:end]]
         pinned_files = {"markers": markers_pinned,
                         "choicePrompts": bool(pins.get(concept) or pins.get(None))}
-        entries, names = _scoring_changes(mine, live, rows, concept, metric, pinned_files)
+        entries, names = _scoring_changes(mine, live, rows, concept, metric, pinned_files,
+                                          finished=concept in finished)
         for start, entry in [*mine, (rows, live)]:
             used = (entry.get(DIRECTIONS_KEY) or {}).get(concept)
             if isinstance(used, dict) and used not in [e for _, e in entries]:
@@ -356,9 +362,10 @@ def _tokenizer_changes(found: list, ends: list, live: dict, rows: int, model_id:
 
 
 def _scoring_changes(mine: list, live: dict, rows: int, concept, metric,
-                     pinned: dict) -> tuple[list, list]:
+                     pinned: dict, *, finished: bool) -> tuple[list, list]:
     """``([(rows before it, entry)], names not recorded)`` for the scoring
-    files that decide a sweep of objective ``metric``."""
+    files that decide a sweep of objective ``metric``. The files as they are
+    now count only for a concept that is not ``finished``."""
     changes, names = [], []
     for name, reads, key, file_key, words in SCORING:
         now = _scored_on(live, concept, key)
@@ -373,7 +380,8 @@ def _scoring_changes(mine: list, live: dict, rows: int, concept, metric,
                 names.append(words)
         known = [(start, value) for start, value in spans if value is not None]
         found: dict = {}
-        for start, value in [*known[1:], (rows, now)] if known else []:
+        ahead = [] if finished else [(rows, now)]
+        for start, value in [*known[1:], *ahead] if known else []:
             if value != known[0][1]:
                 found.setdefault(value, (start, {
                     "input": name, "file": live[SCORING_KEY][concept][file_key],

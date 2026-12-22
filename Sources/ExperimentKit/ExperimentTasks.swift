@@ -7908,13 +7908,25 @@ public enum ExperimentTasks {
                 (resolution.isCoarse ? "⚠︎ " : "") + resolution.summary)
         }
         let container = try await loadContainer(pinning: &manifest)
+        // What each concept's cells are scored with, read once, so that the
+        // bytes recorded are the bytes used, however long the sweep runs.
+        var markers: [String: Data] = [:]
+        var choices: [String: SweepSelectionRule.ChoiceSet] = [:]
+        for ref in manifest.concepts {
+            markers[ref.name] = MarkerRubric.data(
+                directory: VectorCatalog.conceptsDirectory.appending(component: ref.name))
+            if objective.metric == "logprobShift" {
+                choices[ref.name] = try objective.choiceSet(for: ref.name)
+            }
+        }
         // What every cell is scored on, recorded as the server's sweep records
         // it: a draft pins neither file until freeze (`SelectionInputs`).
         let runDirectory = try makeRunDirectory(
             experiment: manifest, task: "sweep",
             sweepInputs: SelectionInputs.record(
                 manifest, spec, devPromptsHash: devPromptsHash,
-                batteryHash: ExperimentStore.sha256Hex(batteryData)))
+                batteryHash: ExperimentStore.sha256Hex(batteryData),
+                markers: markers, choices: choices))
         await emit("sweep run directory: \(runDirectory.lastPathComponent)")
 
         // Objective instruments arm BEFORE any grid work: the choice
@@ -7978,9 +7990,7 @@ public enum ExperimentTasks {
                 break
             }
             guard let extraction = extractions[ref.name]?.result else { continue }
-            let conceptDirectory = VectorCatalog.conceptsDirectory.appending(
-                component: ref.name)
-            let rubric = MarkerRubric(directory: conceptDirectory)
+            let rubric = markers[ref.name].flatMap { MarkerRubric(data: $0) }
             if rubric == nil {
                 await emit("⚠︎ \(ref.name): no markers.json — expression scores will be 0")
             }

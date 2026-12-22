@@ -97,7 +97,7 @@ def _conditions(root, name):
     return {c["name"]: c for c in es.load_raw(name, root).get("conditions") or []}
 
 
-def _validated(root, name, stamp="20990101T000000000"):
+def _validated(root, name, stamp="20990101T000000000", concepts=("fear",)):
     """Validation evidence for the draft's exact pins, as a validate run on
     this engine would leave it."""
     scope = Manifest.load(name, root).validation_scope_hash()
@@ -110,7 +110,8 @@ def _validated(root, name, stamp="20990101T000000000"):
                    "validationScopeHash": scope}, handle)
     with open(os.path.join(run_dir, "validation-report.json"), "w",
               encoding="utf-8") as handle:
-        json.dump({"concepts": {"fear": {"scenarioAccuracy": 0.9}}}, handle)
+        json.dump({"concepts": {c: {"scenarioAccuracy": 0.9} for c in concepts}},
+                  handle)
 
 
 TASK_PROMPTS = "prompts/tasks/items.jsonl"

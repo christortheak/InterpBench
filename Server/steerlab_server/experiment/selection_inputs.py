@@ -60,9 +60,13 @@ class Change:
     now: str | None
     file_then: str | None
     then: str | None
-    #: The flag that names the study's file again, where putting the original
-    #: bytes back is not enough (another path, or a hash the draft pins).
+    #: The ``set-sweep-grid`` flag that names the study's file again, where
+    #: putting the original bytes back is not enough (another path, or a hash
+    #: the draft pins).
     flag: str | None = None
+    #: The same for choice prompts, which the sweep's selection names: the
+    #: ``(mac, client)`` command, or words where neither has one.
+    selection_step: tuple[str, str] | str | None = None
 
 
 @dataclass(frozen=True)
@@ -112,25 +116,33 @@ def live_scoring(d: dict, concept: str, root) -> dict:
     return {key: value for key, value in found.items() if key in deciding}
 
 
-def _record(run_directory: str, spec: dict) -> dict:
-    """The ``sweepInputs`` record the run's rows were scored under: the one
-    written when it started, replaced by any a resume journaled before the
-    first row. A hash the sweep's own study pinned was enforced, and so is a
-    record too."""
+def _record(run_directory: str, spec: dict, concept: str) -> dict:
+    """The ``sweepInputs`` record ``concept``'s rows were scored under: the one
+    written when the run started, replaced by any a resume journaled before
+    the first row. Every cell shares the baseline of the development prompts
+    and the battery, so for those it is the first row of any concept; for the
+    concept's own scoring files it is the concept's own first row, its
+    baseline included, as ``sweep_inputs.history`` counts them. A hash the
+    sweep's own study pinned was enforced, and so is a record too."""
     from . import sweep_baseline, sweep_evidence, sweep_inputs
     notes = sweep_baseline._object(os.path.join(run_directory, "config.json")).get("notes")
     found = notes.get(sweep_inputs.RECORD_KEY) if isinstance(notes, dict) else None
     record = {**spec, **{k: v for k, v in found.items() if v is not None}} \
         if isinstance(found, dict) else dict(spec)
+    scored = False
     for entry in sweep_baseline._lines(sweep_evidence.sweep_progress_path(run_directory)):
         if entry.get("kind") == "row":
-            break
-        if entry.get("kind") == sweep_inputs.RECORD_KEY:
-            record.update({k: v for k, v in entry.items() if v is not None})
+            scored, row = True, entry.get("row")
+            if isinstance(row, dict) and row.get("concept") == concept:
+                break
+        elif entry.get("kind") == sweep_inputs.RECORD_KEY:
+            if not scored:
+                record.update({k: v for k, v in entry.items() if v is not None})
+            record[sweep_inputs.SCORING_KEY] = entry.get(sweep_inputs.SCORING_KEY)
     return record
 
 
-def _scored_on(sweep_run, selection: dict, root) -> dict:
+def _scored_on(sweep_run, selection: dict, root, concept: str) -> dict:
     """What the selection was scored on. The development prompts are on the
     selection block itself, wherever the run is."""
     from . import paths, sweep_baseline
@@ -140,9 +152,36 @@ def _scored_on(sweep_run, selection: dict, root) -> dict:
         run_directory = os.path.join(paths.runs_directory(root), sweep_run)
         snapshot = sweep_baseline._object(os.path.join(run_directory, "experiment.json"))
         spec = snapshot.get("sweep")
-        record = _record(run_directory, spec if isinstance(spec, dict) else {})
+        record = _record(run_directory, spec if isinstance(spec, dict) else {}, concept)
     own = _text(selection.get("devPromptsHash"))
     return {**record, "devPromptsHash": own} if own else record
+
+
+def _name_choices_again(d: dict, concept: str, recorded: dict, file: str,
+                        changes: list[Change]) -> tuple[str, str] | str:
+    """How the draft ``d`` comes to name choice prompts ``file`` again, as the
+    swept study did: one file for the whole study, or one for each concept,
+    which no flag writes. The cross-platform client has no verb for the rule:
+    it writes the sweep block whole, so the block holds what the
+    ``set-sweep-grid`` step printed before it (``changes``) will have set."""
+    from .manifest import sweep_choice_pin_entries
+    if any(owner == concept for owner, *_ in sweep_choice_pin_entries(recorded)):
+        return (f"name {file} for '{concept}' again under choicePromptsFiles in the "
+                "study's sweep selection")
+    name, block = d.get("name"), dict(d["sweep"])
+    for change in changes:
+        for hash_key, flag in FLAGS.items():
+            if change.flag == flag:
+                block.pop(hash_key, None)
+                block[hash_key[:-len("Hash")] + "File"] = change.file_then or change.file
+    objective = {k: v for k, v in block["selection"]["objective"].items()
+                 if not k.startswith("choicePrompts")}
+    sweep = {**block, "selection": {
+        **block["selection"], "objective": {**objective, "choicePromptsFile": file}}}
+    return vocabulary.protocol_field(
+        name, f"experiment set-sweep-selection {name} --objective logprobShift "
+              f"--choice-prompts {shlex.quote(file)}",
+        shlex.quote("sweep=" + json.dumps(sweep, ensure_ascii=False)))
 
 
 def as_saved(name: str, d: dict, root) -> dict:
@@ -170,7 +209,7 @@ def compare(d: dict, concept: str, selection, root, scoring: dict | None = None
     if (d.get("status") or "draft") != "draft" or not isinstance(block, dict) \
             or not isinstance(selection, dict) or not concept_machinery_operative(d):
         return Comparison(SAME)
-    recorded = _scored_on(selection.get("sweepRun"), selection, root)
+    recorded = _scored_on(selection.get("sweepRun"), selection, root, concept)
     names = {key: words for _, key, _, words in INPUTS}
     changes: list[Change] = []
     unrecorded: list[str] = []
@@ -183,7 +222,7 @@ def compare(d: dict, concept: str, selection, root, scoring: dict | None = None
         elif now is not None and now != then:
             changes.append(Change(
                 names[hash_key], file, now, file_then, then,
-                FLAGS[hash_key] if file_then and (pin or file != file_then) else None))
+                FLAGS[hash_key] if pin or (file_then and file != file_then) else None))
     scored = recorded.get("scoring")
     scored = scored.get(concept) if isinstance(scored, dict) else None
     live = live_scoring(d, concept, root) if scoring is None else scoring
@@ -192,9 +231,14 @@ def compare(d: dict, concept: str, selection, root, scoring: dict | None = None
             continue
         file_key = hash_key[:-len("Hash")] + "File"
         then, now = _text(scored[hash_key]), _text(live[hash_key])
+        file, file_then = _text(live.get(file_key)), _text(scored.get(file_key))
         if then != now:
-            changes.append(Change(SCORING_WORDS, _text(live.get(file_key)), now,
-                                  _text(scored.get(file_key)), then))
+            changes.append(Change(
+                SCORING_WORDS, file, now, file_then, then,
+                selection_step=_name_choices_again(
+                    d, concept, recorded, file_then, changes)
+                if file_key == "choicePromptsFile" and then and file_then
+                and file != file_then else None))
     if changes:
         return Comparison(DIFFERENT, tuple(changes), tuple(unrecorded))
     return Comparison(NOT_RECORDED, (), tuple(unrecorded)) if unrecorded \
@@ -236,12 +280,19 @@ def restore_step(name: str, comparison: Comparison) -> str:
             back.append(f"the original {change.file_then or change.file} "
                         f"(sha256 {change.then})")
         if change.flag is not None:
-            flags.append(f"{change.flag} {shlex.quote(str(change.file_then))}")
+            flags.append(f"{change.flag} "
+                         f"{shlex.quote(str(change.file_then or change.file))}")
     steps = (["restore " + " and ".join(back)] if back else []) + (
         ["remove " + " and ".join(gone) + ", which the sweep did not have"] if gone else [])
     if flags:
         steps.append("name it in the study again: " + vocabulary.authoring(
             f"experiment set-sweep-grid {name} " + " ".join(flags)))
+    for step in (change.selection_step for change in comparison.changes):
+        if isinstance(step, str):
+            steps.append(step)
+        elif step is not None:
+            steps.append("name it in the sweep's selection again: "
+                         + vocabulary.authoring(step))
     return ", and ".join(steps)
 
 
