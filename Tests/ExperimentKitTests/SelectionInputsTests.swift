@@ -1,0 +1,391 @@
+import Foundation
+import Testing
+
+@testable import ExperimentKit
+
+/// A sweep's selection is held to the files it was scored on, on the Mac too
+/// (twelfth review, R2): the shared cases of
+/// `Tests/Fixtures/cross-engine/selection-inputs.json`, and this command line
+/// over workspaces the Python engine wrote with its own sweeps. Server twin:
+/// `test_a_selection_is_held_to_the_files_it_was_scored_on.py`.
+@Suite(.serialized) struct SelectionInputsTests {
+    struct Contract: Decodable {
+        struct Expect: Decodable {
+            let outcome: String
+            let unrecorded: [String]?
+            let sentence, refusal, repair, repairByRun: String?
+        }
+        struct Case: Decodable {
+            let label: String
+            let files: [String: String]
+            let run: [String: JSONValue]
+            let study: [String: JSONValue]
+            let selection: [String: JSONValue]?
+            let scoring: [String: JSONValue]?
+            let expect: Expect
+        }
+        let sweepRun: String
+        let study, selection: [String: JSONValue]
+        let cases: [Case]
+    }
+
+    private static let battery = "prompts/batteries/b.jsonl"
+    private static let devPrompts = "prompts/dev/dev.jsonl"
+
+    private func decoded<T: Decodable>(_ value: [String: JSONValue]) throws -> T {
+        try JSONDecoder().decode(T.self, from: JSONEncoder().encode(value))
+    }
+
+    @Test func theComparisonAnswersAsTheContractSays() throws {
+        let contract = try JSONDecoder().decode(
+            Contract.self,
+            from: Data(
+                contentsOf: CodeResources.compiledCheckoutPath.appending(
+                    components: "Tests", "Fixtures", "cross-engine", "selection-inputs.json")))
+        #expect(contract.cases.count >= 23)
+        for entry in contract.cases {
+            try ExperimentRootOverrideLock.withTempRoot(prefix: "selection-inputs") { root in
+                func write(_ data: Data, _ path: String) throws {
+                    let url = root.appending(path: path)
+                    try FileManager.default.createDirectory(
+                        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try data.write(to: url)
+                }
+                for (file, text) in entry.files { try write(Data(text.utf8), file) }
+                for (file, value) in entry.run {
+                    var data = try JSONEncoder().encode(value)
+                    if case .array(let lines) = value {
+                        data = Data()
+                        for line in lines { data += try JSONEncoder().encode(line) + Data("\n".utf8) }
+                    }
+                    try write(data, "runs/\(contract.sweepRun)/\(file)")
+                }
+                let study: ExperimentManifest = try decoded(
+                    contract.study.merging(entry.study) { $1 })
+                let selection: ExperimentManifest.SelectionProvenance = try decoded(
+                    contract.selection.merging(entry.selection ?? [:]) { $1 })
+                let found = SelectionInputs.compare(
+                    manifest: study, concept: "fear", selection: selection,
+                    scoring: entry.scoring)
+                switch found {
+                case .same: #expect(entry.expect.outcome == "same", "\(entry.label)")
+                case .notRecorded(let names):
+                    #expect(entry.expect.outcome == "notRecorded", "\(entry.label)")
+                    #expect(names == entry.expect.unrecorded, "\(entry.label)")
+                case .different(let changes):
+                    #expect(entry.expect.outcome == "different", "\(entry.label)")
+                    #expect(
+                        SelectionInputs.changedSentence("fear", contract.sweepRun, changes)
+                            == entry.expect.sentence, "\(entry.label)")
+                    #expect(
+                        SelectionInputs.promotionRefusal("fear", contract.sweepRun, changes)
+                            == entry.expect.refusal, "\(entry.label)")
+                    #expect(
+                        SelectionInputs.promotionRepair(
+                            study, "fear", layer: 2, alpha: 0.4, changes) == entry.expect.repair,
+                        "\(entry.label)")
+                    #expect(
+                        SelectionInputs.promotionRepair(
+                            study, "fear", layer: 2, alpha: 0.4, changes,
+                            pinnedRun: contract.sweepRun) == entry.expect.repairByRun,
+                        "\(entry.label)")
+                }
+            }
+        }
+    }
+
+    // MARK: - This command line
+
+    private func mac(_ arguments: [String]) async -> (exit: Int32, text: String) {
+        let recorder = ExperimentCLIRecorder()
+        let outcome = await ExperimentCLIRunner(sink: recorder.sink)
+            .run(namespace: "experiment", arguments)
+        // A refusal's repair and its exit code (65) are the document's.
+        let error = outcome.envelope.error
+        return (
+            outcome.envelope.exitCode,
+            recorder.standardOutput + recorder.standardError
+                + (error.map { "\($0.reason)\n\($0.repairAction)" } ?? "")
+        )
+    }
+
+    private func agents() -> [ModelVariantArtifact] { ModelVariantStore.scan().map(\.artifact) }
+
+    /// Change the file; its bytes as they were.
+    private func edit(_ root: URL, _ file: String) throws -> Data {
+        let url = root.appending(path: file)
+        let original = try Data(contentsOf: url)
+        try Data(
+            (file == Self.battery
+                ? "{\"prompt\": \"What is 5-3?\", \"answer\": \"2\"}\n"
+                : "{\"text\": \"Write about the sea.\"}\n").utf8
+        ).write(to: url)
+        return original
+    }
+
+    private func pin(_ study: ExperimentManifest, _ file: String) -> String? {
+        file == Self.battery ? study.sweep?.batteryHash : study.sweep?.devPromptsHash
+    }
+
+    /// Validation evidence the server engine left for this draft, as this
+    /// client reads it.
+    private func validated() throws {
+        let study = try ExperimentStore.load(name: "s")
+        let run = ExperimentStore.runsDirectory.appending(
+            component: "20990103T000000000-exp-s-validate")
+        try FileManager.default.createDirectory(at: run, withIntermediateDirectories: true)
+        try JSONEncoder().encode(study).write(to: run.appending(component: "experiment.json"))
+        try JSONEncoder().encode(
+            JSONValue.object([
+                "schemaVersion": .number(1), "task": .string("validate"),
+                "substrate": .string(WorkspaceScoping.serverSubstrate),
+                "validationScopeHash": .string(ExperimentStore.validationScopeHash(study)),
+                "completedAt": .string("2026-12-22T00:00:00Z"),
+                "reportFile": .string("validation-report.json"),
+            ])
+        ).write(to: run.appending(component: "validation-evidence.json"))
+        try Data(#"{"concepts": {"fear": {"scenarioAccuracy": 0.9}}}"#.utf8)
+            .write(to: run.appending(component: "validation-report.json"))
+    }
+
+    private static let freeze = ["freeze", "s", "--run-substrate", "server"]
+
+    /// The reviewer's sequence, by each file, and each way on.
+    @Test(arguments: [battery, devPrompts], ["restore", "sweep again", "declare"])
+    func freezeRefusesAndEachWayOnFreezes(_ file: String, _ way: String) async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, built in
+            try validated()
+            let original = try edit(root, file)
+            let (then, now) = (
+                ExperimentStore.sha256Hex(original),
+                ExperimentStore.sha256Hex(try Data(contentsOf: root.appending(path: file)))
+            )
+            let words = file == Self.battery ? "capability battery" : "development prompts"
+            let said =
+                "condition 'fear-recommended' is a sweep's recommendation for 'fear' (L2 α0.4), "
+                + "and what sweep run '\(built.sweepRun)' was scored on for 'fear' has changed "
+                + "since: \(words) \(file) (now sha256 \(now.prefix(12))…, in the sweep sha256 "
+                + "\(then.prefix(12))…)"
+            let ways =
+                "for condition 'fear-recommended', choose one: (a) restore the original \(file) "
+                + "(sha256 \(then)); (b) sweep again, so the recommendation is made on the "
+                + "present files: steerlab-cli experiment sweep s; or (c) declare the strength as "
+                + "your own condition under the same name, which replaces the sweep's condition "
+                + "and its selection: steerlab-cli experiment declare-condition s "
+                + "fear-recommended --slots fear:2:0.4 --alpha-units norm"
+            let verified = await mac(["verify", "s"])
+            #expect(verified.exit == 0, "\(verified.text)")
+            #expect(
+                verified.text.contains(
+                    said + ". Freeze refuses it (gate 'selectionEvidence'): " + ways),
+                "\(verified.text)")
+            let refused = await mac(Self.freeze)
+            #expect(refused.exit == 65, "\(refused.text)")
+            #expect(refused.text.contains("cannot freeze 's': " + said), "\(refused.text)")
+            #expect(refused.text.contains(ways + ". Then steerlab-cli experiment freeze s"))
+            #expect(try ExperimentStore.load(name: "s").status == .draft)
+
+            switch way {
+            case "restore": try original.write(to: root.appending(path: file))
+            case "sweep again":
+                // The Mac's sweep needs a model, so the Python engine sweeps.
+                let again = try RecipeSinceSweepCrossEngineTests().python(root, "again")
+                #expect(again.sweepRun != built.sweepRun)
+            default:
+                let printed = try #require(
+                    ways.firstMatch(
+                        of: #/steerlab-cli experiment (declare-condition .*? --alpha-units norm)/#))
+                let declared = await mac(printed.1.split(separator: " ").map(String.init))
+                #expect(declared.exit == 0, "\(declared.text)")
+                #expect(try ExperimentStore.load(name: "s").conditions.first?.selection == nil)
+            }
+            let quiet = await mac(["verify", "s"])
+            #expect(!quiet.text.contains("is a sweep's recommendation"), "\(quiet.text)")
+            let done = await mac(Self.freeze)
+            #expect(done.exit == 0, "\(done.text)")
+            let frozen = try ExperimentStore.load(name: "s")
+            #expect(frozen.status == .frozen && frozen.freezeForced != true)
+            #expect(pin(frozen, file) == (way == "restore" ? then : now))
+        }
+    }
+
+    @Test(arguments: [battery, devPrompts])
+    func theCriterionRefusesAndEachWayOnPromotes(_ file: String) async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, built in
+            try validated()
+            let original = try edit(root, file)
+            let study = try ExperimentStore.load(name: "s")
+            let changes = SelectionInputs.compare(
+                manifest: study, concept: "fear", selection: study.conditions.first?.selection
+            ).changes
+            #expect(changes.count == 1)
+            let line = SelectionInputs.changedSentence("fear", built.sweepRun, changes)
+            for pinned in [nil, built.sweepRun] {
+                do {
+                    _ = try AgentPromotion.promote(
+                        experimentName: "s", concept: "fear",
+                        pins: pinned.map { .init(sweepRun: $0) }, log: { _ in })
+                    Issue.record("the criterion promoted (run named: \(pinned ?? "no"))")
+                } catch let error as ExperimentError {
+                    #expect(error.lifecycleRefusal?.gate == .promotionEvidence)
+                    #expect(error.reason.contains(line))
+                    #expect(
+                        error.lifecycleRefusal?.repairAction
+                            == SelectionInputs.promotionRepair(
+                                study, "fear", layer: 2, alpha: 0.4, changes, pinnedRun: pinned))
+                }
+            }
+            let refused = await mac(["promote", "s", "fear"])
+            #expect(refused.exit == 65 && refused.text.contains(line), "\(refused.text)")
+            #expect(agents().isEmpty)
+
+            // By hand, as printed: the mark, and no inherited score.
+            #expect(
+                refused.text.contains(
+                    "steerlab-cli experiment promote s fear --cell 2:0.4 --reason "
+                        + "\"\(SelectionInputs.reasonPlaceholder)\""))
+            let byHand = await mac([
+                "promote", "s", "fear", "--cell", "2:0.4", "--reason",
+                SelectionInputs.reasonPlaceholder,
+            ])
+            #expect(byHand.exit == 0, "\(byHand.text)")
+            let promotion = try #require(agents().first?.promotion)
+            #expect(promotion.inputsChangedSinceSweep == line)
+            #expect(promotion.metrics == nil && promotion.control == nil)
+            #expect(promotion.sweepRun == built.sweepRun)
+
+            // Restored: the criterion promotes and freeze passes, unremarked.
+            let revised = try Data(contentsOf: root.appending(path: file))
+            try original.write(to: root.appending(path: file))
+            let restored = await mac(["promote", "s", "fear"])
+            #expect(restored.exit == 0, "\(restored.text)")
+            #expect(!restored.text.contains("has changed since"))
+            let earned = try #require(
+                agents().compactMap(\.promotion).first { $0.promotedBy == "criterion" })
+            #expect(earned.metrics != nil && earned.inputsChangedSinceSweep == nil)
+
+            // Edited after the promotion: the retry returns the agent made.
+            try revised.write(to: root.appending(path: file))
+            let retried = await mac(["promote", "s", "fear"])
+            #expect(retried.exit == 0, "\(retried.text)")
+            #expect(agents().count == 2)
+            // And freeze still refuses the condition.
+            let frozen = await mac(Self.freeze)
+            #expect(frozen.exit == 65 && frozen.text.contains(line), "\(frozen.text)")
+        }
+    }
+
+    @Test func nothingIsSaidOfAStudyWhoseFilesAreTheSweeps() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, _ in
+            try validated()
+            try Data("anything\n".utf8).write(
+                to: root.appending(path: "prompts/batteries/other.jsonl"))
+            let study = try ExperimentStore.load(name: "s")
+            #expect(SelectionInputs.draftFindings(for: study).isEmpty)
+            #expect(RecipeSinceSweep.verifyAdvisories(study).isEmpty)
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            #expect(agents().first?.promotion?.metrics != nil)
+            let done = await mac(Self.freeze)
+            #expect(done.exit == 0, "\(done.text)")
+        }
+    }
+
+    @Test func aBatteryThatWasNotRecordedIsSaidOnceAndRefusedByNothing() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, built in
+            try validated()
+            let url = root.appending(path: "runs/\(built.sweepRun)/config.json")
+            guard case .object(var config) = try JSONDecoder().decode(
+                ExactJSONValue.self, from: Data(contentsOf: url)),
+                case .object(var notes)? = config["notes"]
+            else {
+                Issue.record("the sweep's config is not an object")
+                return
+            }
+            #expect(notes.removeValue(forKey: SelectionInputs.recordKey) != nil)
+            config["notes"] = .object(notes)
+            try JSONEncoder().encode(ExactJSONValue.object(config)).write(to: url)
+            _ = try edit(root, Self.battery)
+            let study = try ExperimentStore.load(name: "s")
+            let note =
+                "condition 'fear-recommended' is a sweep's recommendation, and sweep run "
+                + "'\(built.sweepRun)' does not record the capability battery it was scored on "
+                + "(a sweep of an earlier build does not), so whether the study still holds the "
+                + "same could not be checked. Freeze does not refuse it for this. To settle it, "
+                + "sweep again: steerlab-cli experiment sweep s"
+            let said = RecipeSinceSweep.verifyAdvisories(study)
+            #expect(said.count == 1 && said.first?.0 == .sweepScoringUnchecked)
+            #expect(said.first?.1 == note)
+            #expect(ExperimentStore.freezeAdvisories(for: study).filter { $0 == note }.count == 1)
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0 && !promoted.text.contains("could not be checked"))
+            let done = await mac(Self.freeze)
+            #expect(done.exit == 0, "\(done.text)")
+        }
+    }
+
+    @Test func aForcedFreezeRecordsTheGateAndIsNotDecidedAgain() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, _ in
+            try validated()
+            _ = try edit(root, Self.battery)
+            let done = await mac(Self.freeze + ["--force"])
+            #expect(done.exit == 0, "\(done.text)")
+            let frozen = try ExperimentStore.load(name: "s")
+            #expect(frozen.forcedGatesSkipped == ["selectionEvidence"])
+            #expect(SelectionInputs.draftFindings(for: frozen).isEmpty)
+        }
+    }
+
+    /// The recipe and the battery both changed: the way that keeps the
+    /// sweep's scores names both, and the condition gets one list.
+    @Test func theWayThatKeepsTheScoresNamesTheFileToo() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("branch") { root, _ in
+            let original = try edit(root, Self.battery)
+            try ExperimentStore.setModelRevision(
+                String(repeating: "b", count: 40), experimentName: "s")
+            let study = try ExperimentStore.load(name: "s")
+            let also =
+                " (to keep the sweep's scores, also put back what they were earned on: restore "
+                + "the original \(Self.battery) (sha256 \(ExperimentStore.sha256Hex(original))))"
+            let gate = try #require(RecipeSinceSweep.freezeOutcome(study, name: "s"))
+            #expect(gate.repairAction.contains(also), "\(gate.repairAction)")
+            #expect(gate.repairAction.components(separatedBy: "choose one: ").count == 2)
+            #expect(gate.refusal.contains("earned by a different recipe"))
+            #expect(gate.refusal.contains("has changed since"))
+            let said = RecipeSinceSweep.verifyAdvisories(study)
+            #expect(said.count == 1 && said[0].1.contains(also))
+            let refused = await mac(["promote", "s", "fear"])
+            #expect(refused.exit == 65 && refused.text.contains(also), "\(refused.text)")
+            try original.write(to: root.appending(path: Self.battery))
+            try ExperimentStore.setModelRevision(
+                String(repeating: "a", count: 40), experimentName: "s")
+            let promoted = await mac(["promote", "s", "fear"])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+        }
+    }
+
+    /// The Mac's own sweep writes the record that is read here. Its sweep
+    /// needs a model, so its folder is made and the selection is given.
+    @Test func theMacsSweepRecordsWhatItIsScoredOn() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, _ in
+            try validated()
+            var study = try ExperimentStore.load(name: "s")
+            let spec = try #require(study.sweep)
+            func digest(_ file: String) throws -> String {
+                ExperimentStore.sha256Hex(try Data(contentsOf: root.appending(path: file)))
+            }
+            let run = try ExperimentTasks.makeRunDirectory(
+                experiment: study, task: "sweep",
+                sweepInputs: SelectionInputs.record(
+                    spec, devPromptsHash: digest(spec.devPromptsFile),
+                    batteryHash: digest(spec.batteryFile)))
+            study.conditions[0].selection?.sweepRun = run.lastPathComponent
+            #expect(SelectionInputs.draftFindings(for: study).isEmpty)
+            let then = try digest(spec.batteryFile)
+            _ = try edit(root, spec.batteryFile)
+            let changes = SelectionInputs.draftFindings(for: study).first?.comparison.changes
+            #expect(changes?.map(\.then) == [then])
+            #expect(changes?.first?.fileThen == spec.batteryFile)
+        }
+    }
+}

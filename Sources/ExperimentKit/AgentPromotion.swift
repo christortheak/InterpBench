@@ -361,6 +361,9 @@ public enum AgentPromotion {
         // the sweep's own is not usable here: its numbers decide. No match is
         // reported where the promotion itself asks.
         var uncheckedVector: String?
+        // And one set of files: the study may hold others now.
+        let files = SelectionInputs.compare(
+            manifest: manifest, concept: concept, selection: selection)
         if since == .same, let restsOn, ref.options.method != .pinnedArtifact,
             let chosen = try? matchingVectorArtifact(
                 manifest: manifest, ref: ref, experimentName: experimentName,
@@ -375,20 +378,27 @@ public enum AgentPromotion {
             guard cell != nil else {
                 let unnamed = RecipeSinceSweep.compare(
                     manifest: manifest, concept: concept, sweepRun: restsOn)
+                let commit = RecipeSinceSweep.settlingCommit(
+                    manifest, concept, sweepRun: restsOn, unnamed)
+                var keepsScores = commit != nil
+                if pins?.vectorArtifactID != nil {
+                    if case .different = unnamed {} else { keepsScores = true }
+                }
                 throw ExperimentError.refusing(
                     .promotionEvidence,
                     RecipeSinceSweep.promotionRefusal(concept, restsOn ?? "", differences),
-                    repair: pins?.vectorArtifactID != nil
+                    repair: (pins?.vectorArtifactID != nil
                         ? RecipeSinceSweep.namedCopyRepair(
                             manifest, concept, unnamed: unnamed,
-                            commit: RecipeSinceSweep.settlingCommit(
-                                manifest, concept, sweepRun: restsOn, unnamed))
+                            commit: commit)
                         : RecipeSinceSweep.promotionRepair(
                             manifest, concept, layer: layer, alpha: alpha,
                             extractFirst: RecipeSinceSweep.needsExtraction(
                                 manifest, concept, sweepRun: restsOn),
                             commit: RecipeSinceSweep.settlingCommit(
                                 manifest, concept, sweepRun: restsOn, since)))
+                        + (keepsScores
+                            ? SelectionInputs.alsoChanged(manifest.name, files) : ""))
             }
             let said = RecipeSinceSweep.changedSentence(concept, restsOn ?? "", differences)
             recipeChanged = said
@@ -470,9 +480,10 @@ public enum AgentPromotion {
         // On a manual override the sweep's criterion/context still travel
         // (they say what the override DEVIATED from), but its metrics
         // describe the selected cell, so they only carry over when the cells
-        // coincide. Nor do they describe a vector built by another recipe.
+        // coincide. Nor do they describe a vector built by another recipe,
+        // or a cell on files the sweep never read.
         let sameCell =
-            recipeChanged == nil
+            recipeChanged == nil && files.changes.isEmpty
             && (cell == nil
                 || selection?.winningCell
                     == ExperimentManifest.SelectionProvenance.Cell(layer: layer, alpha: alpha))
@@ -514,6 +525,23 @@ public enum AgentPromotion {
                         overrideReason: "<why accept this cell, given how it was scored>",
                         pins: pins)
                     + "; or sweep again, then promote from the new run")
+        }
+        var filesChanged: String?
+        if case .different(let changes) = files {
+            if cell != nil {
+                let said = SelectionInputs.changedSentence(concept, restsOn ?? "", changes)
+                filesChanged = said
+                log("⚠︎ \(said); the agent carries none of that sweep's scores")
+            } else if heldBack == nil {
+                // Held too: the draft's own hash does not move when a file
+                // does, so a retry finds the agent it already made.
+                heldBack = ExperimentError.refusing(
+                    .promotionEvidence,
+                    SelectionInputs.promotionRefusal(concept, restsOn ?? "", changes),
+                    repair: SelectionInputs.promotionRepair(
+                        manifest, concept, layer: layer, alpha: alpha, changes,
+                        pinnedRun: pins?.sweepRun))
+            }
         }
         let variantName = agentName ?? "\(experimentName)-\(concept)-agent"
         let experimentHash = ExperimentStore.manifestHash(manifest)
@@ -613,6 +641,7 @@ public enum AgentPromotion {
             promotionKey: key,
             poleProvenance: poleProvenance)
         promotion.recipeChangedSinceSweep = recipeChanged
+        promotion.inputsChangedSinceSweep = filesChanged
         promotion.baselineRegeneratedAtResume = regenerated
         promotion.baselineRegeneratedAtResumeNote = regeneratedNote
         promotion.inputsNotRecordedBeforeResume = inputsNotRecorded

@@ -441,6 +441,13 @@ public struct ModelVariantArtifact: Codable, Sendable, Equatable {
         /// `metrics` or `control`. Absent everywhere else. Server twin:
         /// `recipe_since_sweep.CERTIFICATE_KEY`.
         public var recipeChangedSinceSweep: String? = nil
+        /// When a person promoted, with an explicit cell, a sweep's
+        /// recommendation whose development prompts or battery changed after
+        /// the sweep in `sweepRun`: the sentence naming what changed. The
+        /// certificate then carries none of that sweep's `metrics` or
+        /// `control`. Absent everywhere else. Server twin:
+        /// `selection_inputs.CERTIFICATE_KEY`.
+        public var inputsChangedSinceSweep: String? = nil
         /// When the sweep's baseline was generated again at a resume: how many
         /// cells were scored before and after it (cross-engine key
         /// `baselineRegeneratedAtResume`, `{cellsBefore, cellsAfter}`), and the
