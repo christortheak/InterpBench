@@ -123,6 +123,28 @@ every_difference = pytest.mark.parametrize("other", sorted(OTHERS))
 # --- promotion --------------------------------------------------------------------
 
 
+def test_the_app_is_told_the_choices_with_the_reason(tmp_path, monkeypatch):
+    """The app promotes through the HTTP route and shows the refusal's text.
+    It carried the reason and none of the choices."""
+    pytest.importorskip("fastapi")
+    pytest.importorskip("httpx")
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from steerlab_server.api.routes import ServiceState, build_router
+
+    root = str(tmp_path)
+    monkeypatch.setenv("STEERLAB_ROOT", root)
+    _two(root, monkeypatch, "another cell", LATE)
+    with pytest.raises(promote_mod.PromoteError) as refused:
+        promote_mod.promote(NAME, "fear", root=root, log=lambda *_: None)
+    assert "--cell" in refused.value.repair_action
+    app = FastAPI()
+    app.include_router(build_router(ServiceState()))
+    answer = TestClient(app).post(f"/api/experiment/{NAME}/promote", json={"concept": "fear"})
+    assert answer.status_code == 400
+    assert answer.json()["detail"] == f"{refused.value}. {refused.value.repair_action}"
+
+
 @both_orders
 @every_difference
 @pytest.mark.parametrize("route", ROUTES)

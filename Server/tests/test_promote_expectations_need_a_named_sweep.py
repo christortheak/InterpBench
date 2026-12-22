@@ -107,3 +107,21 @@ def test_by_hand_an_expectation_needs_the_sweep_too(study):
 def test_with_no_expectation_no_sweep_need_be_named(study):
     code, envelope = study()
     assert code == 0 and envelope["state"] == "ready"
+
+
+@pytest.mark.parametrize("flag", ["--expect-cell", "--expect-artifact",
+                                  "--expect-artifact-hash", "--expect-epoch",
+                                  "--sweep-run"])
+def test_an_expectation_typed_with_no_value_is_refused(study, capsys, flag):
+    """The flag is the last word typed, as it is when a shell variable is
+    unset. It was read as not given, and the agent was made unchecked."""
+    before = _files(study.root)
+    named = [] if flag == "--sweep-run" else ["--sweep-run", study.run]
+    capsys.readouterr()
+    code = cli.main(["experiment", "promote", NAME, "fear", "--root", study.root,
+                     "--json", *named, flag])
+    envelope = json.loads(capsys.readouterr().out)
+    assert code == 64
+    assert envelope["state"] == "blocked" and envelope["error"]["code"] == "usage"
+    assert envelope["message"] == f"{flag} needs a value after it; nothing was promoted"
+    assert _files(study.root) == before

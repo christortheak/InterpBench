@@ -3292,6 +3292,17 @@ def _experiment(args: list[str]):
             _flag(rest, "--expect-cell"), "--expect-cell")
         if code:
             return code
+        # An expectation typed last, with no value after it (an unset shell
+        # variable, say), is a check that was asked for and cannot be made.
+        valueless = [flag for flag in ("--sweep-run", "--expect-cell", "--expect-artifact",
+                                       "--expect-artifact-hash", "--expect-epoch")
+                     if flag in rest and _flag(rest, flag) is None]
+        if valueless:
+            message = (f"{valueless[0]} needs a value after it; nothing was promoted")
+            sys.stderr.write(message + "\n")
+            return CLIResult(
+                message=message, state="blocked", exit_code=64, code="usage",
+                repair_action=f"give {valueless[0]} its value, or leave the flag out")
         # The PINNED contract (B2): --sweep-run alone already removes the
         # ambient "newest run" lookup; the --expect-* flags additionally
         # verify that the plan is still current.

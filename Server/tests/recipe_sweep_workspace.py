@@ -24,7 +24,7 @@ after its first strength, its battery file is edited, and it is resumed;
 build left it, with no record of its files. ``handedOver``: study ``d``'s
 judged sweep of ``fear`` and ``calm`` is parked after ``fear`` is selected and
 one cell of ``calm`` is scored, resumed with no judge credential, and completed
-from its packets.
+from its packets; ``handedOverWaiting``: the same, not yet completed.
 ``moved`` and ``still``: study ``s``, whose
 revision is ``main``, is swept and then extracted, through the real loader; in
 the first the branch moved in between (``moving_branch_workspace``).
@@ -287,11 +287,12 @@ def build(root, case, monkeypatch) -> dict:
             root, "s", monkeypatch,
             forget_inputs if case == "inputsNotRecorded"
             else lambda run: edit_battery(root)), "other": ""}
-    if case == "handedOver":
+    if case in ("handedOver", "handedOverWaiting"):
         import test_a_sweep_resumed_without_its_judge_completes as handover
         handover._study(root, monkeypatch, concepts=("fear", "calm"))
         run, _ = handover._handed_over(root, monkeypatch, 10, baseline=handover.YES)
-        handover._complete(root, run)
+        if case == "handedOver":
+            handover._complete(root, run)
         return {"sweepRun": os.path.basename(run), "other": ""}
     if case == "extract":
         return {"sweepRun": extract(root, "s"), "other": ""}

@@ -63,6 +63,11 @@ public enum SweepConditionAdoption {
         /// A same-named condition exists locally with a DIFFERENT cell —
         /// left untouched, named loudly.
         case conflict(experiment: String, condition: String)
+        /// Nothing adopted yet, and the draft unchanged: the sweep chose for
+        /// `chosen` concept(s) and its other packets are still to be judged.
+        /// Completing the judgment checks the draft it was swept from, so the
+        /// draft is left as it was until then.
+        case awaitingJudgment(experiment: String, chosen: Int)
         /// Nothing to adopt: the run has no successful recommendations.
         case noRecommendations
         /// No same-named local experiment.
@@ -96,6 +101,18 @@ public enum SweepConditionAdoption {
             return nil
         }
         guard !run.recommendations.isEmpty else { return .noRecommendations }
+        // A sweep that lost its judge credential at a resume can hold a
+        // winner chosen before the pause beside packets still to be judged.
+        // Completing those packets requires the draft the sweep ran on, so
+        // nothing is written until a judgment of the sweep is accepted; the
+        // completion writes the earlier winner with its own. Server twin:
+        // `sweep_workflow`'s held projection.
+        if !selected.isEmpty,
+            run.recommendations.values.contains(where: { AgentPromotion.isAwaitingJudgment($0) }),
+            Self.noAcceptedJudgment(experiment: snapshot.name, sweepRun: run.runName)
+        {
+            return .awaitingJudgment(experiment: snapshot.name, chosen: selected.count)
+        }
         guard var manifest = try? ExperimentStore.load(name: snapshot.name)
         else { return selected.isEmpty ? .noRecommendations : .noLocalExperiment }
         guard manifest.status == .draft else {
@@ -237,6 +254,12 @@ public enum SweepConditionAdoption {
                 "draft '\(experiment)': the newest sweep gave no winner to use here; "
                     + keptSentence(kept),
                 true)
+        case .awaitingJudgment(let experiment, let chosen):
+            return (
+                "draft '\(experiment)' is unchanged: this sweep chose for \(chosen) "
+                    + "concept\(chosen == 1 ? "" : "s") and is awaiting judgment for the rest. "
+                    + "Its recommended conditions are written when the judging is completed",
+                false)
         case .conflict(let experiment, let condition):
             return (
                 "draft '\(experiment)' already carries '\(condition)' with a "
@@ -249,6 +272,16 @@ public enum SweepConditionAdoption {
             .notADraft:
             return nil
         }
+    }
+
+    /// Whether no judgment of the sweep has been accepted yet. One that
+    /// cannot be verified is not an accepted one.
+    private static func noAcceptedJudgment(experiment: String, sweepRun: String) -> Bool {
+        guard
+            case .found(let found) = AgentPromotion.acceptedJudgments(
+                experiment: experiment, sweepRun: sweepRun)
+        else { return true }
+        return found.isEmpty
     }
 
     private struct NameOnly: Decodable { let name: String }

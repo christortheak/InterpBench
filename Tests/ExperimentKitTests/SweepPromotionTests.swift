@@ -646,13 +646,30 @@ extension ExperimentStoreTests {
         return runDir.appending(component: "fear").path
     }
 
+    /// A whole commit, for a study whose promotion should have nothing to
+    /// say: a shortened one is a name, and a name is told so.
+    private static let wholeCommit = String(repeating: "a1b2c3d4e5", count: 4)
+
+    /// The vector a sweep kept in its own folder, as one that loads: what a
+    /// promotion checks the agent's vector against.
+    private func plantTheSweepsOwnVector(in root: URL, run: String) throws {
+        _ = try plantVectorArtifact(in: root, run: run, revision: Self.wholeCommit)
+        let folder = root.appending(components: "runs", run)
+        let sidecar = try JSONDecoder().decode(
+            SteeringVectorSidecar.self,
+            from: Data(contentsOf: folder.appending(component: "fear.json")))
+        try SteeringVectorStore.save(
+            vectors: ConceptVectors(perLayer: Array(repeating: [1, 0], count: 4)),
+            sidecar: sidecar, to: folder, name: "fear")
+    }
+
     private func promotableExperiment(
         name: String, withRecommendation: Bool = true,
-        plantConditionRun: Bool = true
+        plantConditionRun: Bool = true, revision: String = "abc123"
     ) throws -> ExperimentManifest.SelectionProvenance {
         var manifest = try ExperimentStore.create(
             name: name, description: "", modelID: "test/model",
-            modelRevision: "abc123")
+            modelRevision: revision)
         manifest.concepts.append(
             .init(name: "fear", stimulusSetHash: Self.fearHash, options: .init()))
         let provenance = ExperimentManifest.SelectionProvenance(
@@ -1353,14 +1370,17 @@ extension ExperimentStoreTests {
     /// Server twin: `test_the_newer_sweep_found_no_winner`.
     @Test func promotionSaysWhenANewerSweepIsNotUsed() throws {
         try withTempWorkspace { root in
-            let provenance = try promotableExperiment(name: "nn")
-            _ = try plantVectorArtifact(in: root)
+            // Pinned to a whole commit, with the vector its sweep kept: a
+            // promotion that has nothing of its own to say.
+            let provenance = try promotableExperiment(
+                name: "nn", revision: Self.wholeCommit)
+            try plantTheSweepsOwnVector(in: root, run: provenance.sweepRun)
             var notes: [String] = []
             var lines: [String] = []
             _ = try AgentPromotion.promote(
                 experimentName: "nn", concept: "fear", agentName: "first",
                 note: { notes.append($0) }, log: { lines.append($0) })
-            #expect(notes.isEmpty)
+            #expect(notes.isEmpty, "\(notes)")
             let newer = "20260709T000000000-exp-nn-sweep"
             try plantSweepRun(
                 in: root, run: newer, recommendations: #"{"fear": "no eligible cell"}"#)
@@ -1392,8 +1412,11 @@ extension ExperimentStoreTests {
     ] as [(String, String?, Bool)])
     func aDamagedNewerSweepChangesNothing(file: String, text: String?, said: Bool) throws {
         try withTempWorkspace { root in
-            let provenance = try promotableExperiment(name: "dn")
-            _ = try plantVectorArtifact(in: root)
+            // Pinned to a whole commit, with the vector its sweep kept: a
+            // promotion that has nothing of its own to say.
+            let provenance = try promotableExperiment(
+                name: "dn", revision: Self.wholeCommit)
+            try plantTheSweepsOwnVector(in: root, run: provenance.sweepRun)
             var notes: [String] = []
             func promoted() throws -> ModelVariantArtifact {
                 try AgentPromotion.promote(

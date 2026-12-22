@@ -157,6 +157,41 @@ import Testing
         }
     }
 
+    /// The same sweep before its packets are judged holds a winner for one
+    /// concept beside "awaiting judgment" for the other. Completing it checks
+    /// the draft it was swept from, so opening the run on the Mac writes
+    /// nothing into the draft; once the judgment is accepted there is nothing
+    /// left to write.
+    @Test func aWinnerChosenBeforeThePauseWaitsForTheJudging() async throws {
+        func draft(_ root: URL) throws -> Data {
+            try Data(contentsOf: root.appending(path: "experiments/d/experiment.json"))
+        }
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("handedOverWaiting") {
+            root, built in
+            let run = try SweepRunCatalog.load(
+                directory: root.appending(path: "runs/\(built.sweepRun)"))
+            guard case .selected? = run.recommendations["fear"] else {
+                Issue.record("the sweep chose nothing for fear before the pause")
+                return
+            }
+            #expect(AgentPromotion.isAwaitingJudgment(run.recommendations["calm"]))
+            let before = try draft(root)
+            let outcome = SweepConditionAdoption.adoptProjectedConditions(
+                fromSweepRun: run.directory)
+            #expect(outcome == .awaitingJudgment(experiment: "d", chosen: 1))
+            #expect(try draft(root) == before)
+            let notice = try #require(SweepConditionAdoption.notice(for: outcome))
+            #expect(!notice.isWarning && notice.message.contains("awaiting judgment"))
+        }
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("handedOver") { root, built in
+            let before = try draft(root)
+            let outcome = SweepConditionAdoption.adoptProjectedConditions(
+                fromSweepRun: root.appending(path: "runs/\(built.sweepRun)"))
+            #expect(outcome == .alreadyProjected(experiment: "d"))
+            #expect(try draft(root) == before)
+        }
+    }
+
     @Test func filesThatWereNotRecordedAreSaidOnTheAgent() async throws {
         try await RecipeSinceSweepCrossEngineTests().withWorkspace("inputsNotRecorded") {
             root, built in

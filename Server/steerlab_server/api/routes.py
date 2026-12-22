@@ -1579,7 +1579,11 @@ def build_router(state: ServiceState) -> APIRouter:
         except FileNotFoundError:
             raise HTTPException(status_code=404, detail=f"no experiment {name!r}")
         except promote_mod.PromoteError as exc:
-            raise HTTPException(status_code=400, detail=str(exc))
+            # The refusal's choices travel with its reason: the app shows this
+            # text, and a refusal with no way out is half of one.
+            repair = getattr(exc, "repair_action", None)
+            raise HTTPException(
+                status_code=400, detail=f"{exc}. {repair}" if repair else str(exc))
 
     @router.post("/api/experiment/{name}/confirm")
     def experiment_confirm(name: str, body: dict):
