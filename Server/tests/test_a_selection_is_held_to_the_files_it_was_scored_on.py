@@ -352,20 +352,20 @@ def test_a_condition_a_person_declared_is_not_checked(tmp_path, monkeypatch, cap
 
 
 @pytest.mark.parametrize("edited", [False, True])
-def test_a_sweep_that_recorded_no_battery_is_said_once_and_refused_by_nothing(
+def test_a_sweep_that_recorded_no_battery_is_refused_by_nothing_and_adds_no_note(
         tmp_path, monkeypatch, capsys, edited):
+    """Every sweep of an earlier build: the comparison answers "not recorded",
+    and a study that did nothing unusual hears nothing new."""
     root, run = _swept(tmp_path, monkeypatch)
     w.forget_inputs(os.path.join(root, "runs", run))
     if edited:
         _edit(root, "battery")
-    note = (f"condition 'fear-recommended' is a sweep's recommendation, and sweep run '{run}' "
-            "does not record the capability battery it was scored on (a sweep of an earlier "
-            "build does not), so whether the study still holds the same could not be checked. "
-            "Freeze does not refuse it for this. To settle it, sweep again: ")
-    for [said] in _verify(root, monkeypatch, capsys):
-        assert said["code"] == "sweepScoringUnchecked" and said["detail"].startswith(note)
-    assert [a for a in es.freeze_advisories(es.load_raw("s", root), root) if "battery" in a] \
-        == [note + "steerlab-server experiment sweep s"]
+    d = es.load_raw("s", root)
+    [found] = selection_inputs.draft_findings(d, root)
+    assert found.comparison.outcome == selection_inputs.NOT_RECORDED
+    assert list(found.comparison.unrecorded) == ["capability battery"]
+    assert _verify(root, monkeypatch, capsys) == [[], []]
+    assert [a for a in es.freeze_advisories(d, root) if "battery" in a] == []
     out = _promote(root)
     assert "notes" not in out and out["variant"]["promotion"]["metrics"]
     assert "freezeForced" not in es.freeze("s", root=root)

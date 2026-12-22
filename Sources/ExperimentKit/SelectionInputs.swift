@@ -398,22 +398,16 @@ enum SelectionInputs {
             ])
     }
 
-    /// What `verify` and freeze say, once, of a condition whose sweep does not
-    /// record a file it was scored on.
-    static func unrecordedAdvisory(
-        _ manifest: ExperimentManifest, _ finding: Finding, _ names: [String]
-    ) -> String {
-        "condition '\(finding.condition)' is a sweep's recommendation, and sweep run "
-            + "'\(finding.sweepRun)' does not record the \(names.joined(separator: " or the ")) "
-            + "it was scored on (a sweep of an earlier build does not), so whether the study "
-            + "still holds the same could not be checked. Freeze does not refuse it for this. "
-            + "To settle it, sweep again: \(RecipeSinceSweep.sweepAgain(manifest))"
-    }
-
     /// `verify`'s notes with what this type found: one refused note and one
     /// unchecked note at most for a condition, so what was found joins the
     /// note of its kind the condition already has. Each note opens with its
-    /// condition's name. Server twin: `selection_inputs.joined`.
+    /// condition's name.
+    ///
+    /// A file the sweep did not record adds no note of its own. Every sweep of
+    /// an earlier build is such a sweep, there is nothing its researcher did or
+    /// can put right short of sweeping again, and nothing is refused for it: it
+    /// is said only where the condition already has a note that something about
+    /// its sweep could not be checked. Server twin: `selection_inputs.joined`.
     static func joined(
         _ manifest: ExperimentManifest, _ notes: [(CLIAdvisory, String)]
     ) -> [(CLIAdvisory, String)] {
@@ -447,9 +441,6 @@ enum SelectionInputs {
                         ". Nor is it known whether the study still holds the "
                             + names.joined(separator: " and the ") + " that sweep was scored on",
                         before: passes, at: unchecked)
-                } else if refused == nil {
-                    out.append((
-                        .sweepScoringUnchecked, unrecordedAdvisory(manifest, finding, names)))
                 }
             }
         }

@@ -20,11 +20,17 @@ Pin the model revision to a full commit before you sweep: a branch, a tag, or
 a shortened commit is a name, and where that name has come to mean another
 commit since the sweep, promotion and freeze refuse and say how to pin the
 commit the sweep ran on. A promoted agent carries the vector its sweep scored,
-not a later extraction. Leave the development prompts and the capability
-battery unchanged while a sweep is paused: a resumed sweep that finds either
-changed, or its model on another commit, still finishes and keeps every row,
-but names no winner (`inputsChangedAtResume`). Where a sweep has two accepted
-judgments that disagree, nothing those judgments decided is used
+not a later extraction, and a resumed sweep steers its remaining cells with
+the vectors its run kept. Pin the precision too, and leave the development
+prompts, the capability battery, and each concept's marker file or choice
+prompts unchanged from the start of a sweep until the study is frozen. A
+resumed sweep that finds its files, its model's commit, or its precision
+changed still finishes and keeps every row, but names no winner
+(`inputsChangedAtResume`); a change to one concept's own file affects only
+that concept. If one of those files changes after the sweep, promotion and
+freeze refuse, name the file, and offer three ways on: put the original back,
+sweep again, or declare the strength as your own condition. Where a sweep has
+two accepted judgments that disagree, nothing those judgments decided is used
 automatically; choose the cell yourself, and the agent's record carries the
 conflict. A concept the sweep decided itself, before it was handed over to
 judging, does not rest on them and stays usable.

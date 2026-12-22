@@ -291,7 +291,9 @@ import Testing
         }
     }
 
-    @Test func aBatteryThatWasNotRecordedIsSaidOnceAndRefusedByNothing() async throws {
+    /// Every sweep of an earlier build: the comparison answers "not recorded",
+    /// and a study that did nothing unusual hears nothing new.
+    @Test func aBatteryThatWasNotRecordedIsRefusedByNothingAndAddsNoNote() async throws {
         try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { root, built in
             try validated()
             let url = root.appending(path: "runs/\(built.sweepRun)/config.json")
@@ -307,16 +309,12 @@ import Testing
             try JSONEncoder().encode(ExactJSONValue.object(config)).write(to: url)
             _ = try edit(root, Self.battery)
             let study = try ExperimentStore.load(name: "s")
-            let note =
-                "condition 'fear-recommended' is a sweep's recommendation, and sweep run "
-                + "'\(built.sweepRun)' does not record the capability battery it was scored on "
-                + "(a sweep of an earlier build does not), so whether the study still holds the "
-                + "same could not be checked. Freeze does not refuse it for this. To settle it, "
-                + "sweep again: steerlab-cli experiment sweep s"
-            let said = RecipeSinceSweep.verifyAdvisories(study)
-            #expect(said.count == 1 && said.first?.0 == .sweepScoringUnchecked)
-            #expect(said.first?.1 == note)
-            #expect(ExperimentStore.freezeAdvisories(for: study).filter { $0 == note }.count == 1)
+            let found = SelectionInputs.draftFindings(for: study)
+            #expect(found.map(\.comparison) == [.notRecorded(["capability battery"])])
+            #expect(RecipeSinceSweep.verifyAdvisories(study).isEmpty)
+            #expect(
+                ExperimentStore.freezeAdvisories(for: study).filter { $0.contains("battery") }
+                    .isEmpty)
             let promoted = await mac(["promote", "s", "fear"])
             #expect(promoted.exit == 0 && !promoted.text.contains("could not be checked"))
             let done = await mac(Self.freeze)
@@ -386,6 +384,30 @@ import Testing
             let changes = SelectionInputs.draftFindings(for: study).first?.comparison.changes
             #expect(changes?.map(\.then) == [then])
             #expect(changes?.first?.fileThen == spec.batteryFile)
+        }
+    }
+
+    /// One flag, two different values: the Mac's promote used the first. It
+    /// refuses and promotes nothing; the same value twice is one value.
+    @Test func aPromoteFlagGivenTwoValuesIsRefused() async throws {
+        try await RecipeSinceSweepCrossEngineTests().withWorkspace("ready") { _, _ in
+            try validated()
+            for (flag, one, two) in [
+                ("--cell", "2:0.4", "2:0.6"), ("--reason", "a", "b"),
+                ("--agent-name", "one", "two"),
+            ] {
+                let refused = await mac(["promote", "s", "fear", flag, one, flag, two])
+                #expect(refused.exit != 0, "\(flag)")
+                #expect(
+                    refused.text.contains("\(flag) was given two values, '\(one)' and '\(two)'"),
+                    "\(refused.text)")
+            }
+            #expect(agents().isEmpty)
+            let promoted = await mac([
+                "promote", "s", "fear", "--agent-name", "one", "--agent-name", "one",
+            ])
+            #expect(promoted.exit == 0, "\(promoted.text)")
+            #expect(agents().count == 1)
         }
     }
 

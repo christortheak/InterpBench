@@ -1385,6 +1385,68 @@ migration that rewrites frozen bytes.
   prints the command with `--sweep-run`, as `--expect-cell` already was. A
   flag typed last with no value after it is refused as well.
 
+- **A resumed sweep steers with the vectors its run kept** (review of
+  `4ea86c11`, R1). A sweep on the Python engine extracted its vectors again on
+  every attempt and kept only the first, so a cell scored after a pause could
+  be steered by a direction the run folder did not hold: another one wherever a
+  concept's examples had been edited during the pause, or the precision had
+  been left open and resolved differently. Promotion then credited that cell's
+  score to the vector the run kept.
+  - A resume now loads the kept vector and the residual norms stored with it,
+    which are all a cell's injection is built from, and extracts nothing. An
+    ordinary resume is faster by the extraction.
+  - Where a kept vector cannot be used (it is damaged, or the model now loaded
+    has another shape), the concept is extracted again and compared with the
+    kept one. A difference above 2% in what any layer injects, or a kept
+    vector that nothing can be compared with once cells are scored, marks that
+    concept `inputsChangedAtResume`: the job finishes, every row is kept, and
+    the concept has no winner.
+  - A sweep also records the precision it ran in and its tokenizer's commit,
+    and a resume compares both. A study that pins its precision cannot differ.
+  - Limit: a sweep that an earlier build already resumed once may have used a
+    direction that was not recorded; a later resume cannot tell.
+- **A sweep is held to the files its cells are scored by** (R2). The record of
+  what a sweep was scored on now holds, for each concept, the marker file and,
+  for a `logprobShift` sweep, the choice prompts.
+  - At a resume, a file that decides the selection and changed during the
+    pause marks its own concept: no winner for that concept, and the others
+    keep theirs. A changed development file, battery, model, tokenizer, or
+    precision still marks the whole sweep.
+  - After the sweep, if the development prompts, the capability battery, or a
+    file that decides the objective changes, promotion by the criterion and
+    freeze refuse, and `verify` says so first. Before this, freeze pinned the
+    edited file beside the winner of the earlier one. Each refusal names the
+    file and its hash then and now, and offers three ways on: restore the
+    original, sweep again, or make the choice your own. An agent promoted by
+    hand carries none of the old scores and records why
+    (`inputsChangedSinceSweep`).
+  - A marker file is held only for a sweep that selects by marker density. An
+    edit to it cannot change the winner of a judged sweep.
+  - A sweep of an earlier build records its development prompts and not its
+    battery. Its development prompts are checked; nothing is refused for the
+    battery, and no note is added for it.
+  - The Mac's sweep now records these files too.
+  - Limits: where another sweep finds no winner, the earlier condition stays
+    and freeze still refuses it until the file is restored or the strength is
+    declared. On a judged or `logprobShift` sweep, a marker file edited during
+    a pause leaves mixed marker densities in `sweep.csv`; the journal records
+    both hashes.
+- **A difference between two vectors outranks an unknown commit** (R3). Where
+  a promotion cannot use the sweep's own vector and takes another copy, the
+  copy's numbers are now compared with the scored ones even when the model
+  commit is not recorded. A copy with other numbers is refused by the
+  criterion, and by hand carries none of the old scores. Equal numbers keep
+  the existing note that the commit is not known.
+- **A sweep that read its model and tokenizer at two commits is not taken for
+  the study's** (R4). A branch that moves during one load leaves the model at
+  one commit and the tokenizer at another, and the sweep's vector records
+  both. That record is now read whatever the study pins: promotion by the
+  criterion and freeze refuse, name both commits, and offer another sweep at
+  one commit. Limit: the load itself can still be split; it is caught
+  afterwards.
+- **`experiment promote` refuses a flag given two different values**, on both
+  engines, in place of using the first. The same value twice is one value.
+
 ## [0.9.26] — 2026-12-10
 
 - **`optvec-interpret` can sample several generations per prompt**

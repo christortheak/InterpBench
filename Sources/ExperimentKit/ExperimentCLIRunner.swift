@@ -6225,6 +6225,23 @@ public struct ExperimentCLIRunner: Sendable {
                     reason: "usage: experiment promote <name> <concept> "
                         + "[--agent-name <name>] [--cell <layer>:<alpha> --reason <why>]")
             }
+            // Each of these takes one value. Two different ones are a question
+            // the command cannot answer, so neither is used: reading the first
+            // would promote a cell the last one typed did not name. Server
+            // twin: the same check in `cli.py`'s promote verb.
+            for name in ["--cell", "--reason", "--agent-name"] {
+                var given: [String] = []
+                for value in repeatedFlag(name) where !given.contains(value) {
+                    given.append(value)
+                }
+                if given.count > 1 {
+                    throw ExperimentError(
+                        reason: "\(name) was given \(given.count == 2 ? "two" : "\(given.count)") "
+                            + "values, " + given.map { "'\($0)'" }.joined(separator: " and ")
+                            + "; nothing was promoted. Give \(name) once, with the value you "
+                            + "mean")
+                }
+            }
             var cell: (layer: Int, alpha: Double)?
             if let raw = flag("--cell") {
                 let parts = raw.split(separator: ":", maxSplits: 1)

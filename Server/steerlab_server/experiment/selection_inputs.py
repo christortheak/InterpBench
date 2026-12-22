@@ -339,23 +339,17 @@ def draft_choices(name: str, finding: DraftFinding) -> str:
         + held.declare_own(name, finding.concept, finding.layer, finding.alpha))
 
 
-def unrecorded_advisory(name: str, finding: DraftFinding) -> str:
-    """What ``verify`` and freeze say, once, of a condition whose sweep does
-    not record a file it was scored on."""
-    from . import held_sweep_conditions as held
-    return (f"condition '{finding.condition}' is a sweep's recommendation, and sweep run "
-            f"'{finding.sweep_run}' does not record the "
-            + " or the ".join(finding.comparison.unrecorded)
-            + " it was scored on (a sweep of an earlier build does not), so whether the "
-            "study still holds the same could not be checked. Freeze does not refuse it "
-            f"for this. To settle it, sweep again: {held.sweep_again(name)}")
-
-
 def joined(name: str, d: dict, root, notes: list) -> list[tuple[str, str]]:
     """``verify``'s ``(code, note)`` list with what this module found: one
     refused note and one unchecked note at most for a condition, so what was
     found joins the note of its kind the condition already has. Each note
-    opens with its condition's name."""
+    opens with its condition's name.
+
+    A file the sweep did not record adds no note of its own. Every sweep of an
+    earlier build is such a sweep, there is nothing its researcher did or can
+    put right short of sweeping again, and nothing is refused for it: it is
+    said only where the condition already has a note that something about its
+    sweep could not be checked."""
     from . import held_sweep_conditions as held
     refuses = f". Freeze refuses it (gate '{held.GATE}'): "
     out = list(notes)
@@ -376,6 +370,4 @@ def joined(name: str, d: dict, root, notes: list) -> list[tuple[str, str]]:
                 passes, ". Nor is it known whether the study still holds the "
                 + " and the ".join(finding.comparison.unrecorded)
                 + " that sweep was scored on" + passes, 1))
-        elif refused is None:
-            out.append((held.UNCHECKED_ADVISORY, unrecorded_advisory(name, finding)))
     return out
