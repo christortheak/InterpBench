@@ -973,6 +973,13 @@ class DurableJobStore:
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=30.0)
         conn.row_factory = sqlite3.Row
+        # An ordered read of the whole job list sorts more than SQLite keeps
+        # in memory by default, and SQLite puts the rest in a file in the
+        # machine's temporary folder. On a node where that file cannot be
+        # made, the read fails with "unable to open database file" although
+        # the database is open, and a controller exits at start. Every such
+        # read already holds its rows in memory, so the sort stays there too.
+        conn.execute("PRAGMA temp_store = MEMORY")
         return conn
 
     def _init(self) -> None:
@@ -1671,8 +1678,16 @@ class DurableJobStore:
             yield {row["id"]: self._from_row(row) for row in rows}
 
     def load_all(self) -> dict[str, "Job"]:
-        with self._lock, self._connect() as conn:
-            rows = list(conn.execute("SELECT * FROM jobs ORDER BY created_at DESC"))
+        try:
+            with self._lock, self._connect() as conn:
+                rows = list(conn.execute(
+                    "SELECT * FROM jobs ORDER BY created_at DESC"))
+        except sqlite3.OperationalError as exc:
+            # This is the read a controller makes first. SQLite's own words
+            # name no file, so the job's output says which store it was.
+            raise sqlite3.OperationalError(
+                f"{exc}: the job list could not be read from {self.path}"
+            ) from exc
         return {row["id"]: self._from_row(row) for row in rows}
 
     def _from_row(self, row: sqlite3.Row) -> "Job":
