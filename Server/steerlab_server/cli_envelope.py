@@ -261,6 +261,13 @@ ADVISORY_CODES: tuple[str, ...] = (
     # ``held_sweep_conditions.unchecked_advisory`` (Swift twin
     # ``HeldSweepConditions.uncheckedAdvisory``).
     "sweepScoringUnchecked",
+    # An attach recorded a concept that this study's type will not use: a
+    # declared agent comparison with no sweep of its own, or a multi-agent
+    # study. The pin is written, and the concept is then left out of verify,
+    # packaging, and every run. Said at attach, never a refusal. The detail is
+    # ``experiment_store.concept_not_used_advisory`` (Swift twin
+    # ``ExperimentStore.conceptNotUsedAdvisory``), byte for byte.
+    "conceptNotUsedByStudyType",
 )
 
 

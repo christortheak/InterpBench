@@ -5550,17 +5550,19 @@ public enum RunBundlePackager {
         for entry in source.pins {
             guard fm.fileExists(atPath: entry.url.path) else {
                 if entry.required {
-                    throw ChatServiceError(
-                        reason: "cannot package '\(manifest.name)': pinned input "
-                            + "missing — \(entry.label) at \(entry.url.path)")
+                    throw missingInput(entry, manifest: manifest)
                 }
                 continue
             }
             guard let relative = rootRelativePath(entry.url, root: root) else {
-                throw ChatServiceError(
-                    reason: "cannot package '\(manifest.name)': pinned input "
+                throw ExperimentError.refusing(
+                    .missingPrerequisite,
+                    "cannot package '\(manifest.name)': pinned input "
                         + "outside the workspace cannot be bundled — "
-                        + "\(entry.label) at \(entry.url.path)")
+                        + "\(entry.label) at \(entry.url.path)",
+                    repair: "copy the file into the workspace, and pin that copy "
+                        + "in a draft of the study ; then steerlab-cli experiment "
+                        + "verify <draft>")
             }
             var isDirectory: ObjCBool = false
             if fm.fileExists(atPath: entry.url.path, isDirectory: &isDirectory),
@@ -5632,6 +5634,31 @@ public enum RunBundlePackager {
         try encoder.encode(CodableValue.object(meta)).write(to: payload.appending(component: "steerlab-bundle.json"))
         try runTarCreate(bundle: bundle, payload: payload)
         return bundle
+    }
+
+    /// The refusal for a required input that is not on disk. The repair is for
+    /// the kind of input: a pinned vector is a run's output, which comes back
+    /// with the run that wrote it; anything else is a file the study names.
+    private static func missingInput(
+        _ entry: ExperimentStore.PinnedInputEntry, manifest: ExperimentManifest
+    ) -> ExperimentError {
+        let isVector = manifest.concepts.contains {
+            entry.label == "concept '\($0.name)' pinned vector artifact"
+                || entry.label == "concept '\($0.name)' pinned vector artifact sidecar"
+        }
+        return .refusing(
+            isVector ? .artifactPin : .missingPrerequisite,
+            "cannot package '\(manifest.name)': pinned input "
+                + "missing — \(entry.label) at \(entry.url.path)",
+            repair: isVector
+                ? "steerlab-cli cluster import --site <site> && steerlab-cli "
+                    + "experiment verify \(manifest.name)  (for a vector made on "
+                    + "a cluster; for one made here, put its run folder back. A "
+                    + "draft can also pin another copy: steerlab-cli experiment "
+                    + "attach-artifact)"
+                : "put the file back at that path ; then steerlab-cli experiment "
+                    + "verify \(manifest.name)  (or pin another file in a draft of "
+                    + "the study)")
     }
 
     /// Workspace-relative bundle arcname for a pinned input, or nil when the

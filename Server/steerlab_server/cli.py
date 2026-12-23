@@ -2830,6 +2830,9 @@ def _experiment(args: list[str]):
         for note in experiment_store.pinned_artifact_advisories(
                 attached, rest[1], root):
             print(f"ADVISORY: {note}")
+        unused = experiment_store.concept_not_used_advisory(attached, [rest[1]])
+        if unused:
+            print(f"ADVISORY: {unused}")
         violations = Manifest.load(name, root).verify(root)
         for v in violations:
             print(f"VIOLATION: {v}")

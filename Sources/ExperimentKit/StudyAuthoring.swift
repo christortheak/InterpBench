@@ -461,7 +461,7 @@ extension DataRequirement.Kind {
         // grade task-prompt outputs — they render with the prompt set they
         // gate.
         case .taskPrompts, .numericParser, .exclusionRules: .taskPrompts
-        case .conceptStimuli, .conceptValidation, .conceptMarkers,
+        case .conceptStimuli, .conceptValidation, .conceptMarkers, .pinnedVector,
              .neutralCorpus: .conceptData
         case .judgeRubric, .judgePanel: .judging
         case .capabilityBattery: .battery

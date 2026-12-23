@@ -4055,9 +4055,15 @@ public struct ExperimentCLIRunner: Sendable {
             }
             try ExperimentStore.save(manifest)
             for line in pinnedLines { sink.out(line) }
+            // Said now, not first by a later command: this study type will
+            // not use what was just pinned. Advice only.
+            let unused = ExperimentStore.conceptNotUsedAdvisory(
+                manifest, concepts: concepts)
+            if let unused { sink.err("ADVISORY: \(unused)\n") }
             return ExperimentCLIResult(
                 message: pinnedLines.first ?? "nothing to pin", changed: true,
                 payload: payload,
+                advisories: unused.map { [.init(.conceptNotUsedByStudyType, $0)] } ?? [],
                 nextAction: .init(verb: "experiment validate \(manifest.name)"))
 
         case "detach":

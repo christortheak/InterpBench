@@ -3198,6 +3198,32 @@ def pinned_artifact_advisories(d: dict, concept: str,
     return [note] if note else []
 
 
+#: What a study type that does not run concepts is called in
+#: :func:`concept_not_used_advisory`. Swift twin:
+#: ``ExperimentStore.conceptNotUsedAdvisory``.
+_CONCEPT_INERT_STUDY_NAMES = {"agentComparison": "an agent comparison",
+                              "multiAgent": "a multi-agent study"}
+
+
+def concept_not_used_advisory(d: dict, concepts: list[str]) -> str | None:
+    """One sentence for an attach that records a concept this study type will
+    not use, or ``None`` when it will. Advice only: the attach stands.
+
+    Swift twin: ``ExperimentStore.conceptNotUsedAdvisory`` (the text is
+    pinned by ``pinned-vector-inputs.json``)."""
+    from .manifest import concept_machinery_operative, effective_study_type
+    if not concepts or concept_machinery_operative(d):
+        return None
+    kind = _CONCEPT_INERT_STUDY_NAMES.get(effective_study_type(d), "this study type")
+    names = ", ".join(f"'{name}'" for name in concepts)
+    one = len(concepts) == 1
+    return (f"concept{'' if one else 's'} {names} {'is' if one else 'are'} "
+            f"recorded in this draft, but {kind} does not use, verify, or "
+            f"package {'it' if one else 'them'}. To extract, sweep, or run "
+            f"with {'it' if one else 'them'}, start a new study with "
+            "`experiment create` and attach there")
+
+
 def _pinned_norm_revision_advisories(d: dict, root: str | None = None) -> list[str]:
     """One advisory per pinned concept whose residual norms were measured on
     another revision than the study's (see
@@ -5013,6 +5039,15 @@ def _panel_agent_dependencies(
     return out
 
 
+def _has_no_source_concept(method: str) -> bool:
+    """Whether ``method`` names a direction with no stimuli of its own. A
+    method this engine does not know answers False: verify names it."""
+    try:
+        return not ExtractionMethod(method).has_source_concept
+    except ValueError:
+        return False
+
+
 def pinned_input_entries(d: dict, root: str | None = None) -> list[PinnedInput]:
     """THE pin-surface enumeration: every file input the manifest declares,
     as structured entries. Single source of truth shared by the freeze
@@ -5074,20 +5109,20 @@ def pinned_input_entries(d: dict, root: str | None = None) -> list[PinnedInput]:
                      required=True)
             method = str(artifact.get("sourceMethod") or "meanDifference")
             data_name = str(artifact.get("sourceConcept") or name)
-            if method in (_OPTVEC_METHOD, _GEMMA_SCOPE_METHOD):
-                # An optvec or imported-SAE concept's pin surface is the two
-                # artifact files and nothing else: neither has a stimulus
-                # directory, stories.jsonl or validation.jsonl to travel with
-                # a bundle — an optimized vector has no stimuli, and a Gemma
-                # Scope decoder row is a coordinate in a published dictionary
-                # (attach refuses both as re-derivable recipes for the same
-                # reason). Claiming a REQUIRED stimulus directory here would
-                # make every such study unpackageable (bundles refuse a
-                # missing required input) and would put a nonexistent path
-                # in front of the git cleanliness gate. The scoring markers
-                # rubric may still exist under the study's own concept name,
-                # so it stays on the surface — optional, because these
-                # studies score by logprob instrument, not markers.
+            if _has_no_source_concept(method):
+                # A direction that was never read off a concept's stimuli (an
+                # OptVec vector, an imported Gemma Scope feature, a J-lens
+                # token direction, a RepE reader's direction) has the two
+                # artifact files for its pin surface and nothing else: there
+                # is no stimulus directory, stories.jsonl or validation.jsonl
+                # to travel with a bundle. Claiming a REQUIRED stimulus
+                # directory here would make every such study unpackageable
+                # (bundles refuse a missing required input) and would put a
+                # nonexistent path in front of the git cleanliness gate. The
+                # rule is the method's own property, so a new family cannot
+                # be left out of a list kept here. The scoring markers rubric
+                # may still exist under the study's own concept name, so it
+                # stays on the surface, optional.
                 _add(os.path.join("prompts", "concepts", name),
                      f"concept '{name}' markers directory", required=False)
                 continue

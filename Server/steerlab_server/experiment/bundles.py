@@ -1279,6 +1279,11 @@ class _PlannedMember:
     #: was NOT granted permission commits with a primitive that cannot
     #: overwrite, so the rule survives the race as well as the check.
     may_overwrite: bool = False
+    #: The destination is a file of a run directory that already holds exactly
+    #: these bytes. The member is still staged and verified, and nothing is
+    #: written: a run directory is immutable, and rewriting it with the same
+    #: bytes would still give it a new file and a new date.
+    unchanged: bool = False
     #: Where the verified bytes wait between staging and commit.
     staged: str = ""
 
@@ -1292,6 +1297,66 @@ class _Landed:
     #: at ``dest`` before this call overwrote it — ``None`` when nothing did,
     #: in which case rollback simply removes ``dest``.
     backup: str | None
+
+
+def pinned_vector_members(document: dict) -> list[str]:
+    """The bundle paths of the vector files ``document`` (a manifest) pins:
+    both files of every concept attached as a pinned artifact."""
+    out: list[str] = []
+    for concept in document.get("concepts") or []:
+        pin = concept.get("vectorArtifact") if isinstance(concept, dict) else None
+        path = pin.get("path") if isinstance(pin, dict) else None
+        if isinstance(path, str) and path and not os.path.isabs(path):
+            path = os.path.normpath(path).replace(os.sep, "/")
+            out.extend(f"{path}{suffix}" for suffix in (".safetensors", ".json"))
+    return out
+
+
+def pinned_vector_conflict(meta: dict, document: dict, target: str) -> str | None:
+    """The sentence for a pinned vector file this workspace already holds with
+    OTHER bytes than the bundle carries, or ``None``.
+
+    A pinned vector usually lives in a run directory, which is immutable:
+    taking the bundle's bytes would change recorded evidence other studies may
+    cite, and keeping the workspace's would steer with a vector the study does
+    not pin. Neither is this import's to choose, so it stops and says which
+    file. Asked twice: when a bundle is submitted, before anything is queued,
+    and again when the bundle is unpacked."""
+    for name in pinned_vector_members(document):
+        declared = _entry_hash(meta, name)
+        existing = os.path.join(target, name)
+        if declared is _UNLISTED or not os.path.isfile(existing):
+            continue
+        found = sha256_file(existing)
+        if found != str(declared).strip().lower():
+            return (f"refusing to replace {name}: this workspace already holds a "
+                    f"file there with different bytes (here {found[:12]}…, in the "
+                    f"bundle {str(declared)[:12]}…), and a pinned vector is never "
+                    "overwritten")
+    return None
+
+
+#: The repair for :func:`pinned_vector_conflict`, said from the side of the
+#: person who made the bundle.
+PINNED_VECTOR_CONFLICT_REPAIR = (
+    "nothing was changed on this engine. Copy both files of the vector into a "
+    "new folder under runs/ in the workspace that made the bundle, attach the "
+    "copy to a draft with `experiment attach-artifact`, and package that draft")
+
+
+def _bundled_manifest(tar, meta: dict) -> dict | None:
+    """The study manifest a run bundle carries, or ``None``."""
+    if meta.get("kind") != "runBundle":
+        return None
+    name = meta.get("experiment")
+    for candidate in (f"experiments/{name}/experiment.json",
+                      f"experiments/{name}.json"):
+        try:
+            document = json.loads(_read_metadata_member(tar, tar.getmember(candidate)))
+        except (KeyError, ValueError):
+            continue
+        return document if isinstance(document, dict) else None
+    return None
 
 
 def _plan_import(tar, meta: dict, members, *, target: str,
@@ -1323,6 +1388,10 @@ def _plan_import(tar, meta: dict, members, *, target: str,
     plan: list[_PlannedMember] = []
     portable_payload: bytes | None = None
     member_limit = max_member_bytes()
+    run_bundle = meta.get("kind") == "runBundle"
+    runs_prefix = os.path.join(target, "runs") + os.sep
+    document = _bundled_manifest(tar, meta)
+    pinned_vectors = set(pinned_vector_members(document or {}))
     for member in members:
         if member.isdir() or member.name in {"steerlab-bundle.json",
                                              "steerlab-evidence.json"}:
@@ -1391,12 +1460,26 @@ def _plan_import(tar, meta: dict, members, *, target: str,
         # commit must be able to enforce it — the check below is a point in
         # time, and a destination that appears after it must meet the same
         # rule, not slip past it.
-        if os.path.exists(dest) and not allow_overwrite:
+        #
+        # A run directory's file that this workspace already holds byte for
+        # byte is left alone rather than replaced by itself. The usual case is
+        # a pinned vector derived on this engine and sent back to it, which is
+        # accepted even by a caller that permits no overwriting; for any other
+        # file that caller still gets the refusal below.
+        unchanged = (run_bundle and dest.startswith(runs_prefix)
+                     and (allow_overwrite or member.name in pinned_vectors)
+                     and os.path.isfile(dest) and sha256_file(dest) == expected)
+        if os.path.exists(dest) and not allow_overwrite and not unchanged:
             raise BundleError(
                 f"refusing to overwrite existing file: {member.name}")
         plan.append(_PlannedMember(member=member, dest=dest,
                                    expected=expected,
-                                   may_overwrite=bool(allow_overwrite)))
+                                   may_overwrite=bool(allow_overwrite),
+                                   unchanged=unchanged))
+    conflict = (pinned_vector_conflict(meta, document, target)
+                if document is not None else None)
+    if conflict:
+        raise BundleError(f"{conflict} — {PINNED_VECTOR_CONFLICT_REPAIR}")
     run_dir = _preflight_run_directory(meta, target,
                                        portable=portable_payload is not None)
     return plan, portable_payload, run_dir
@@ -1676,6 +1759,7 @@ def import_bundle(bundle_path: str, *, target_root: str | None = None,
         _refuse_outer_hash_mismatch(bundle_path, expected_sha256)
     meta = inspect_bundle(bundle_path)
     extracted: list[str] = []
+    already_present: list[str] = []
     staging: str | None = None
     landed: list[_Landed] = []
     created_dirs: list[str] = []
@@ -1705,6 +1789,9 @@ def import_bundle(bundle_path: str, *, target_root: str | None = None,
             rollback_root = os.path.join(staging, "rollback")
             os.makedirs(rollback_root, exist_ok=True)
         for index, planned in enumerate(plan):
+            if planned.unchanged:
+                already_present.append(planned.member.name)
+                continue
             _makedirs_tracked(os.path.dirname(planned.dest), created_dirs)
             # Only an overwrite-permitted member has anything to preserve: for
             # the others preflight established the destination was absent, and
@@ -1805,6 +1892,10 @@ def import_bundle(bundle_path: str, *, target_root: str | None = None,
         if staging is not None:
             shutil.rmtree(staging, ignore_errors=True)
     result = {"bundle": meta, "targetRoot": target, "extracted": extracted}
+    if already_present:
+        # Files a run directory already held with these exact bytes: verified,
+        # and not rewritten.
+        result["alreadyPresent"] = already_present
     if meta.get("kind") == "evidenceBundle":
         # The adoption reconciliation the Swift auto-import always ran and
         # this raw path historically skipped (the 2026-08-06 replication-run

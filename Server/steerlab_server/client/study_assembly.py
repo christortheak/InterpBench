@@ -131,13 +131,19 @@ def run(invocation) -> CLIResult:
 
 def _attach_notes(spec, args, root) -> list[dict]:
     """The non-blocking notes about a concept just pinned by attach-artifact
-    (today: residual norms measured on another revision than the study's)."""
+    (residual norms measured on another revision than the study's, and a
+    study type that will not use the concept)."""
     if spec.verb != "attach-artifact":
         return []
+    from ..cli_envelope import advisory
     from ..experiment import experiment_store
     try:
         d = experiment_store.load_raw(args[0], str(root))
         notes = experiment_store.pinned_artifact_advisories(d, args[1], str(root))
+        unused = experiment_store.concept_not_used_advisory(d, [args[1]])
     except Exception:  # noqa: BLE001 - a note never fails an attach
         return []
-    return [{"code": "attachArtifactNote", "detail": note} for note in notes]
+    out = [{"code": "attachArtifactNote", "detail": note} for note in notes]
+    if unused:
+        out.append(advisory("conceptNotUsedByStudyType", unused))
+    return out

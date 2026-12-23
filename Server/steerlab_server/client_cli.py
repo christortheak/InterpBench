@@ -1732,7 +1732,16 @@ def _experiment(invocation: Invocation) -> CLIResult:
             digest = entry["stimulusSetHash"] or ""
             print(f"pinned {entry['concept']} @ {digest[:12]}… "
                   f"({entry['method']})")
+        # Said now, not first by a later command: this study type will not
+        # use what was just pinned. Advice only.
+        unused = store.concept_not_used_advisory(
+            document, [entry["concept"] for entry in pinned])
+        if unused:
+            print(f"advisory: {unused}")
         return CLIResult(
+            state="okWithAdvisories" if unused else "ready",
+            advisories=([envelope.advisory("conceptNotUsedByStudyType", unused)]
+                        if unused else []),
             message=f"pinned {len(pinned)} concept(s) into {name!r}",
             changed=True,
             payload={"experiment": name, "pinned": pinned,

@@ -380,6 +380,14 @@ public enum CLIAdvisory: String, CaseIterable, Sendable, Codable {
     /// `held_sweep_conditions.unchecked_advisory`).
     case sweepScoringUnchecked
 
+    /// An attach recorded a concept that this study's type will not use: a
+    /// declared agent comparison with no sweep of its own, or a multi-agent
+    /// study. The pin is written, and the concept is then left out of verify,
+    /// packaging, and every run. Said at attach, never a refusal. The detail
+    /// is `ExperimentStore.conceptNotUsedAdvisory` (server twin
+    /// `experiment_store.concept_not_used_advisory`), byte for byte.
+    case conceptNotUsedByStudyType
+
     public static let vocabulary: [String] = allCases.map(\.rawValue)
 }
 
