@@ -14,6 +14,9 @@ public struct DataRequirement: Identifiable, Sendable, Equatable {
         case conceptStimuli
         case conceptValidation
         case conceptMarkers
+        /// The two files of a vector the study pins (method
+        /// `pinnedArtifact`): there, and the bytes that were pinned.
+        case pinnedVector
         case taskPrompts
         case judgeRubric
         case judgePanel
@@ -306,11 +309,30 @@ public enum StudyDataReadiness {
                         + "study type to work with them"))
         }
         for ref in machinery ? manifest.concepts : [] {
-            let isPaired = ref.options.method.isPaired
+            // A pinned vector is not derived here, so its own files are the
+            // blocking requirement. What it may still need is the data
+            // `validate` reads, and that follows the vector's SOURCE method
+            // and SOURCE concept; a direction with no stimuli of its own (a
+            // J-lens direction, an OptVec vector, an imported SAE feature, a
+            // reader's direction) needs none.
+            let isPinned = ref.options.method == .pinnedArtifact
+            if isPinned {
+                rows.append(pinnedVectorRequirement(ref, resolve: resolve))
+            }
+            let method = ref.effectiveMethod ?? .meanDifference
+            let isPaired = !method.usesStoryCorpus
             let name = ref.name
+            let markersPath = DataTemplates.markersDestination(concept: name)
+            guard !isPinned || method.hasSourceConcept else {
+                rows.append(
+                    markersRequirement(
+                        concept: name, path: markersPath, url: resolve(markersPath)))
+                continue
+            }
+            let source = ref.dataConcept
 
             if isPaired {
-                let directory = "prompts/concepts/\(name)"
+                let directory = "prompts/concepts/\(source)"
                 let stimuli = try? StimulusSet(directory: resolve(directory))
                 if let stimuli {
                     // Content check, not just presence (2026-07-31): a live
@@ -322,7 +344,9 @@ public enum StudyDataReadiness {
                     // reading would have produced silently garbage class
                     // means. Degenerate rows are a BLOCKER here, before any
                     // model loads.
-                    let problem = Self.stimulusContentProblem(
+                    // Not asked of a pinned vector: nothing is extracted
+                    // from these rows, so they cannot stop the study.
+                    let problem = isPinned ? nil : Self.stimulusContentProblem(
                         positive: stimuli.positive, negative: stimuli.negative,
                         readingPosition: ref.options.readingPosition)
                     rows.append(
@@ -335,8 +359,10 @@ public enum StudyDataReadiness {
                             detail: problem
                                 ?? "paired stimulus set loads "
                                 + "(\(stimuli.positive.count) + "
-                                + "\(stimuli.negative.count) rows); the pinned "
-                                + "recipe re-derives the vector from it"))
+                                + "\(stimuli.negative.count) rows); "
+                                + (isPinned
+                                    ? "the pinned vector was derived from this concept"
+                                    : "the pinned recipe re-derives the vector from it")))
                 } else {
                     rows.append(
                         DataRequirement(
@@ -345,16 +371,20 @@ public enum StudyDataReadiness {
                             kind: .conceptStimuli,
                             status: .missing,
                             path: directory + "/positive.jsonl (+ negative.jsonl)",
-                            detail: "paired extraction needs positive.jsonl and "
-                                + "negative.jsonl in \(directory)/ — extraction "
-                                + "cannot run without them"))
+                            detail: isPinned
+                                ? "the pinned vector was derived from this concept, "
+                                    + "and a bundle carries \(directory)/ with it — "
+                                    + "the study cannot be packaged without it"
+                                : "paired extraction needs positive.jsonl and "
+                                    + "negative.jsonl in \(directory)/ — extraction "
+                                    + "cannot run without them"))
                 }
             } else {
-                let methodLabel = ref.options.method == .designatedReference
+                let methodLabel = method == .designatedReference
                     ? "designated-reference" : "grand-mean"
-                let stories = "prompts/emotions/\(name)/stories.jsonl"
+                let stories = "prompts/emotions/\(source)/stories.jsonl"
                 let loaded = try? StimulusSet.loadMultiConceptTexts(url: resolve(stories))
-                let problem = loaded.flatMap {
+                let problem = isPinned ? nil : loaded.flatMap {
                     Self.stimulusContentProblem(
                         positive: $0.rows.map(\.text), negative: [],
                         readingPosition: ref.options.readingPosition)
@@ -370,20 +400,27 @@ public enum StudyDataReadiness {
                         detail: problem
                             ?? (loaded != nil
                                 ? "story corpus loads (\(loaded?.rows.count ?? 0) "
-                                    + "rows); \(methodLabel) extraction re-derives "
-                                    + "the vector from it"
-                                : "\(methodLabel) extraction needs \(stories) — "
-                                    + "extraction cannot run without it")))
+                                    + "rows); "
+                                    + (isPinned
+                                        ? "the pinned vector was derived from this concept"
+                                        : "\(methodLabel) extraction re-derives "
+                                            + "the vector from it")
+                                : (isPinned
+                                    ? "the pinned vector was derived from this concept, "
+                                        + "and a bundle carries \(stories) with it — the "
+                                        + "study cannot be packaged without it"
+                                    : "\(methodLabel) extraction needs \(stories) — "
+                                        + "extraction cannot run without it"))))
                 // The designated REFERENCE is recipe data too (external
                 // review 2026-07-31, finding 5): a green checklist must mean
                 // the reference corpus exists and holds real prose, or the
                 // failure surfaces only after a cluster queue + model load.
-                if ref.options.method == .designatedReference {
+                if method == .designatedReference {
                     if let pin = ref.designatedReference {
                         let refStories = "prompts/emotions/\(pin.name)/stories.jsonl"
                         let refLoaded = try? StimulusSet.loadMultiConceptTexts(
                             url: resolve(refStories))
-                        let refProblem = refLoaded.flatMap {
+                        let refProblem = isPinned ? nil : refLoaded.flatMap {
                             Self.stimulusContentProblem(
                                 positive: $0.rows.map(\.text), negative: [],
                                 readingPosition: ref.options.readingPosition)
@@ -402,8 +439,11 @@ public enum StudyDataReadiness {
                                             + "(\(refLoaded?.rows.count ?? 0) rows) — "
                                             + "the vector subtracts its mean"
                                         : "the pinned designated reference needs "
-                                            + "\(refStories) — extraction cannot "
-                                            + "run without it")))
+                                            + "\(refStories) — "
+                                            + (isPinned
+                                                ? "the study cannot be packaged "
+                                                    + "without it"
+                                                : "extraction cannot run without it"))))
                     } else {
                         rows.append(
                             DataRequirement(
@@ -424,9 +464,9 @@ public enum StudyDataReadiness {
             // A misfiled set is READ, so it is not a blocker — but it is a
             // finding, and the row names where it belongs.
             let validationPath = DataTemplates.validationDestination(
-                concept: name, isPaired: isPaired)
+                concept: source, isPaired: isPaired)
             let otherValidationPath = DataTemplates.validationDestination(
-                concept: name, isPaired: !isPaired)
+                concept: source, isPaired: !isPaired)
             rows.append(
                 validationRequirement(
                     concept: name, path: validationPath,
@@ -434,7 +474,6 @@ public enum StudyDataReadiness {
                     fallbackPath: otherValidationPath,
                     fallbackURL: resolve(otherValidationPath)))
 
-            let markersPath = DataTemplates.markersDestination(concept: name)
             rows.append(
                 markersRequirement(
                     concept: name, path: markersPath, url: resolve(markersPath)))
@@ -766,6 +805,43 @@ public enum StudyDataReadiness {
     }
 
     // MARK: - Per-kind derivations
+
+    /// The row for a pinned vector: both files there, with the bytes pinned.
+    /// The question `verify` asks of the same pin, so the two commands agree.
+    private static func pinnedVectorRequirement(
+        _ ref: ExperimentManifest.ConceptRef, resolve: (String) -> URL
+    ) -> DataRequirement {
+        let path = ref.vectorArtifact?.path ?? ""
+        func row(_ status: DataRequirement.Status, _ detail: String) -> DataRequirement {
+            DataRequirement(
+                id: "concept:\(ref.name):vector", title: "pinned vector — \(ref.name)",
+                kind: .pinnedVector, status: status,
+                path: path.isEmpty ? "runs/" : path + ".safetensors (+ .json)",
+                detail: detail)
+        }
+        guard let pin = ref.vectorArtifact, !path.isEmpty else {
+            return row(.missing, "the concept is attached as a pinned vector and names no "
+                + "file — attach it again with its vector")
+        }
+        var changed: [String] = []
+        for (suffix, pinned) in [
+            ("safetensors", pin.sha256TensorHash), ("json", pin.sha256SidecarHash),
+        ] {
+            guard let data = try? Data(contentsOf: resolve("\(path).\(suffix)")) else {
+                return row(.missing, "\(path).\(suffix) is not in this workspace — the "
+                    + "study steers with this vector, and cannot run or be packaged "
+                    + "without both of its files")
+            }
+            if ExperimentStore.sha256Hex(data) != pinned { changed.append("\(path).\(suffix)") }
+        }
+        guard changed.isEmpty else {
+            return row(.invalid, "\(changed.joined(separator: " and ")) changed since the "
+                + "vector was pinned — put the pinned file back, or attach the vector "
+                + "again in a draft")
+        }
+        return row(.present, "both files are here and match what was pinned; the study "
+            + "steers with these bytes")
+    }
 
     private static func validationRequirement(
         concept: String, path: String, url: URL,

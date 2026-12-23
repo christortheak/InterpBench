@@ -376,8 +376,8 @@ public enum RefusalSiteRegistry {
                 + "&& steerlab-cli experiment promote <name> <concept>"),
         .init(
             gate: .artifactPin,
-            verbs: ["experiment promote", "agent inspect", "experiment attach-agent", "design instantiate", "design batch", "design save", "design update", "experiment set-jlens-readout"],
-            origin: "AgentPromotion.promote — vector-artifact byte pins; AgentArtifactSnapshot / StudyAgentAuthoring / ExperimentStore.agentCondition — reviewed agent bytes and model compatibility; StudyDesignInstantiation — casting pins; StudyDesignSourceReview — source-panel pins; JLensReadoutAuthoring.checkPins — a lens fitted on another model or revision",
+            verbs: ["experiment promote", "agent inspect", "experiment attach-agent", "design instantiate", "design batch", "design save", "design update", "experiment set-jlens-readout", "remote package"],
+            origin: "RunBundlePackager.packageExperiment — a pinned vector that is not on disk; AgentPromotion.promote — vector-artifact byte pins; AgentArtifactSnapshot / StudyAgentAuthoring / ExperimentStore.agentCondition — reviewed agent bytes and model compatibility; StudyDesignInstantiation — casting pins; StudyDesignSourceReview — source-panel pins; JLensReadoutAuthoring.checkPins — a lens fitted on another model or revision",
             repairAction: "For promotion: steerlab-cli experiment extract <name> && steerlab-cli experiment promote <name> <concept>. For design casting: steerlab-cli design inspect <name> --json and steerlab-cli agent inspect <path> --json; review both before reconstructing the casting. For agent inspection/attachment: steerlab-cli agent inspect <path> --json; then steerlab-cli experiment manifest <name> --json; review both and reconstruct the attachment request. For a J-lens readout: steerlab-server jlens list, then steerlab-cli experiment set-jlens-readout <name> <a lens fitted on the study's model> …"),
         .init(
             gate: .sweepInputDrift,
@@ -492,6 +492,10 @@ public enum RefusalSiteRegistry {
                 // again. Refused wherever a panel is validated (`panel check`,
                 // `panel compile`, a run) and, for a pinned panel, at freeze.
                 "panel check", "experiment freeze",
+                // A file the study pins is not on disk, or is outside the
+                // workspace, so no bundle can carry it. A missing pinned
+                // VECTOR answers `artifactPin`.
+                "remote package",
             ],
             origin: "ExperimentTasks.loadTaskPrompts (frozen, unpinned); "
                 + "newestCompletedRun; ConfirmationStudy.attach; "
@@ -502,7 +506,9 @@ public enum RefusalSiteRegistry {
                 + "StimulusSetError.missingFile(s) classification; "
                 + "MultiAgentRunner.duplicateIdentifierRefusal (a panel that "
                 + "repeats an agent or turn ID — MultiAgentRunner.validate, "
-                + "and ExperimentStore.freeze for the pinned panel)",
+                + "and ExperimentStore.freeze for the pinned panel); "
+                + "RunBundlePackager.packageExperiment (a pinned input that is "
+                + "missing, or outside the workspace)",
             repairAction: "steerlab-cli experiment duplicate <name> <name>-v2 "
                 + "&& steerlab-cli experiment pin-prompts <name>-v2 "
                 + "prompts/…/file.jsonl && steerlab-cli experiment freeze <name>-v2"),

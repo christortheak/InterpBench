@@ -421,15 +421,16 @@ import Testing
             manifest.judgeRubricFile = "prompts/rubrics/ghost.md"
             manifest.judgeRubricHash = String(repeating: "0", count: 64)
             try ExperimentStore.save(manifest)
-            #expect(throws: ChatServiceError.self) {
+            #expect(throws: ExperimentError.self) {
                 _ = try RunBundlePackager.packageExperiment(manifest)
             }
             do {
                 _ = try RunBundlePackager.packageExperiment(manifest)
-            } catch let error as ChatServiceError {
+            } catch let error as ExperimentError {
                 // The failure names the missing pin — never a child-side
                 // verify failure hours later on the cluster.
                 #expect(error.reason.contains("judge rubric"))
+                #expect(error.lifecycleRefusal?.gate == .missingPrerequisite)
             }
         }
     }

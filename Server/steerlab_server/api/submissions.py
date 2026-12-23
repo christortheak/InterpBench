@@ -562,6 +562,15 @@ def submit_run_bundle(bundle_path: str, *, verb: str, jobs: JobManager,
             extract=manifest is not None and _runs_the_study(verb, stages)) as bundle_root:
         _refuse_settings(manifest, verb, stages, bundle_root)
     _refuse_inert_conditions(manifest, verb)
+    # A pinned vector this engine already holds with other bytes: the unpack
+    # refuses it, so it is said here, before the job is queued.
+    conflict = (bundles.pinned_vector_conflict(
+                    meta, manifest.raw,
+                    os.path.realpath(target_root or profile.root))
+                if manifest is not None else None)
+    if conflict:
+        raise SubmissionRefusal(conflict, code="artifactPin",
+                                repair_action=bundles.PINNED_VECTOR_CONFLICT_REPAIR)
     _refuse_prompt_rules(manifest, verb, _pipeline_stages(manifest),
                          _prompts_text_for_bundle(bundle_path, manifest,
                                                   prompts_path))

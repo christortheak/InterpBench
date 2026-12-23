@@ -17,6 +17,7 @@ enum StudyArtifactCLI {
         }
         let data: Data
         let changed: Bool
+        var unused: String?
         if args.first == "inspect-artifact", args.count == 2 {
             data = try JSONEncoder().encode(StudyArtifactAuthoring.inspect(args[1], workspaceRoot: workspaceRoot))
             changed = false
@@ -31,13 +32,17 @@ enum StudyArtifactCLI {
             data = try JSONEncoder().encode(StudyArtifactDocument(StudyArtifactAuthoring.attach(args[2], artifact: artifact,
                 reviewed: reviewed, sourceConcept: flag("--source-concept"), evalRun: flag("--eval-run"))))
             changed = true
+            unused = try ExperimentStore.conceptNotUsedAdvisory(
+                ExperimentStore.load(name: args[1]), concepts: [args[2]])
         } else {
             throw ExperimentError.malformed("Inspect a vector path, or attach it to a named study and concept with all reviewed digests.",
                 repair: "steerlab-cli experiment attach-artifact --help")
         }
         sink.out(String(decoding: data, as: UTF8.self))
+        if let unused { sink.err("ADVISORY: \(unused)\n") }
         return ExperimentCLIResult(message: changed ? "Reviewed vector attached; verify the study before freezing." : "Vector bytes and sidecar inspected; attachment performs scientific admission.",
-            changed: changed, payload: try JSONDecoder().decode([String: JSONValue].self, from: data))
+            changed: changed, payload: try JSONDecoder().decode([String: JSONValue].self, from: data),
+            advisories: unused.map { [.init(.conceptNotUsedByStudyType, $0)] } ?? [])
     }
 }
 

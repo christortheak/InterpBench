@@ -1,0 +1,835 @@
+{
+  "about": "What a study reads for each kind of concept it can pin, listed by pinned_input_entries (Swift pinnedInputEntries), and what an attach says when the study type will not use the concept. Written by Server/tests/test_pinned_vector_inputs.py with STEERLAB_WRITE_CROSS_ENGINE_GOLDENS=1; read there and by PinnedVectorPackagingTests.swift.",
+  "advisories": [
+    {
+      "advisory": "concept 'french' is recorded in this draft, but an agent comparison does not use, verify, or package it. To extract, sweep, or run with it, start a new study with `experiment create` and attach there",
+      "concepts": [
+        "french"
+      ],
+      "label": "agent-comparison",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          },
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "studyType": "agentComparison",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "advisory": "concepts 'french', 'fear' are recorded in this draft, but an agent comparison does not use, verify, or package them. To extract, sweep, or run with them, start a new study with `experiment create` and attach there",
+      "concepts": [
+        "french",
+        "fear"
+      ],
+      "label": "agent-comparison-two",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          },
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "studyType": "agentComparison",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "advisory": "concept 'french' is recorded in this draft, but a multi-agent study does not use, verify, or package it. To extract, sweep, or run with it, start a new study with `experiment create` and attach there",
+      "concepts": [
+        "french"
+      ],
+      "label": "multi-agent",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          },
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "multiAgent",
+        "studyType": "multiAgent",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "advisory": null,
+      "concepts": [
+        "french"
+      ],
+      "label": "concept-study",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          },
+          {
+            "name": "fear",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    }
+  ],
+  "cases": [
+    {
+      "entries": [
+        {
+          "label": "concept 'french' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'french' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'french' markers directory",
+          "path": "prompts/concepts/french",
+          "required": false
+        }
+      ],
+      "label": "lens-direction",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "french",
+              "sourceMethod": "jlensTokenDirection"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'french' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'french' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'french' markers directory",
+          "path": "prompts/concepts/french",
+          "required": false
+        }
+      ],
+      "label": "optvec",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "french",
+              "sourceMethod": "optvec"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'french' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'french' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'french' markers directory",
+          "path": "prompts/concepts/french",
+          "required": false
+        }
+      ],
+      "label": "sae-feature",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "french",
+              "sourceMethod": "gemmaScopeSAE"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'french' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'french' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'french' markers directory",
+          "path": "prompts/concepts/french",
+          "required": false
+        }
+      ],
+      "label": "repe-reader-direction",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "french",
+              "sourceMethod": "repeReaderLAT"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'french-v2' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'french-v2' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'french-v2' markers directory",
+          "path": "prompts/concepts/french-v2",
+          "required": false
+        },
+        {
+          "label": "concept 'french-v2' stimulus directory",
+          "path": "prompts/concepts/french",
+          "required": true
+        },
+        {
+          "label": "concept 'french-v2' validation.jsonl",
+          "path": "prompts/concepts/french/validation.jsonl",
+          "required": true
+        }
+      ],
+      "label": "paired-source-other-name",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french-v2",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "french",
+              "sourceMethod": "meanDifference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'fear-v2' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'fear-v2' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'fear-v2' markers directory",
+          "path": "prompts/concepts/fear-v2",
+          "required": false
+        },
+        {
+          "label": "concept 'fear-v2' stimulus directory",
+          "path": "prompts/concepts/fear",
+          "required": false
+        },
+        {
+          "label": "concept 'fear-v2' stories.jsonl",
+          "path": "prompts/emotions/fear/stories.jsonl",
+          "required": true
+        },
+        {
+          "label": "concept 'fear-v2' validation.jsonl",
+          "path": "prompts/emotions/fear/validation.jsonl",
+          "required": true
+        }
+      ],
+      "label": "grand-mean-source-other-name",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "fear-v2",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "emotionGrandMean"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'fear' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'fear' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'fear' stimulus directory",
+          "path": "prompts/concepts/fear",
+          "required": false
+        },
+        {
+          "label": "concept 'fear' stories.jsonl",
+          "path": "prompts/emotions/fear/stories.jsonl",
+          "required": true
+        },
+        {
+          "label": "concept 'fear' validation.jsonl",
+          "path": "prompts/emotions/fear/validation.jsonl",
+          "required": false
+        }
+      ],
+      "label": "grand-mean-source-same-name",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "emotionGrandMean"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'fear-v2' pinned vector artifact",
+          "path": "runs/20261222T000000000-derive-fixture/direction.safetensors",
+          "required": true
+        },
+        {
+          "label": "concept 'fear-v2' pinned vector artifact sidecar",
+          "path": "runs/20261222T000000000-derive-fixture/direction.json",
+          "required": true
+        },
+        {
+          "label": "concept 'fear-v2' markers directory",
+          "path": "prompts/concepts/fear-v2",
+          "required": false
+        },
+        {
+          "label": "concept 'fear-v2' stimulus directory",
+          "path": "prompts/concepts/fear",
+          "required": false
+        },
+        {
+          "label": "concept 'fear-v2' stories.jsonl",
+          "path": "prompts/emotions/fear/stories.jsonl",
+          "required": true
+        },
+        {
+          "label": "concept 'fear-v2' designated reference 'plain' stories.jsonl",
+          "path": "prompts/emotions/plain/stories.jsonl",
+          "required": true
+        },
+        {
+          "label": "concept 'fear-v2' validation.jsonl",
+          "path": "prompts/emotions/fear/validation.jsonl",
+          "required": false
+        }
+      ],
+      "label": "designated-reference-source",
+      "manifest": {
+        "concepts": [
+          {
+            "designatedReference": {
+              "hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "name": "plain"
+            },
+            "name": "fear-v2",
+            "options": {
+              "method": "pinnedArtifact",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": null,
+            "vectorArtifact": {
+              "path": "runs/20261222T000000000-derive-fixture/direction",
+              "residualNormSource": "neutral-corpus",
+              "sha256SidecarHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sha256TensorHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "sourceConcept": "fear",
+              "sourceMethod": "designatedReference"
+            }
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'french' stimulus directory",
+          "path": "prompts/concepts/french",
+          "required": true
+        },
+        {
+          "label": "concept 'french' validation.jsonl",
+          "path": "prompts/concepts/french/validation.jsonl",
+          "required": true
+        }
+      ],
+      "label": "ordinary-paired",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "french",
+            "options": {
+              "method": "meanDifference",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    },
+    {
+      "entries": [
+        {
+          "label": "concept 'fear' stimulus directory",
+          "path": "prompts/concepts/fear",
+          "required": false
+        },
+        {
+          "label": "concept 'fear' stories.jsonl",
+          "path": "prompts/emotions/fear/stories.jsonl",
+          "required": true
+        },
+        {
+          "label": "concept 'fear' validation.jsonl",
+          "path": "prompts/emotions/fear/validation.jsonl",
+          "required": true
+        }
+      ],
+      "label": "ordinary-grand-mean",
+      "manifest": {
+        "concepts": [
+          {
+            "name": "fear",
+            "options": {
+              "method": "emotionGrandMean",
+              "readingPosition": {
+                "lastToken": {}
+              }
+            },
+            "stimulusSetHash": "fixture",
+            "validationHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "conditions": [],
+        "createdAt": "2026-12-22T00:00:00Z",
+        "experimentDescription": "",
+        "maxTokens": 512,
+        "modelID": "org/m",
+        "modelRevision": "0000000000000000000000000000000000000000",
+        "name": "study",
+        "promptMode": "chatAssistant",
+        "reasoningEffort": "off",
+        "seeds": [
+          0
+        ],
+        "status": "draft",
+        "studyKind": "modelOutput",
+        "temperature": 0.0,
+        "variantConditions": []
+      }
+    }
+  ]
+}

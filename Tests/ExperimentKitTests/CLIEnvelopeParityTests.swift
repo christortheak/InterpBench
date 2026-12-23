@@ -132,6 +132,7 @@ import Testing
             "baselineOnlyStudy", "refusedWhenRun", "seatTemperatureChangesNothing",
             "agentRevisionNotChecked", "agentLevelRunsAsOn",
             "sweepRecommendationHeld", "sweepScoringUnchecked",
+            "conceptNotUsedByStudyType",
         ]
         #expect(CLIAdvisory.vocabulary == serverLiteral)
     }

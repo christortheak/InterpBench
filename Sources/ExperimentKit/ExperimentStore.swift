@@ -3881,6 +3881,29 @@ public enum ExperimentStore {
         }
     }
 
+    /// One sentence for an attach that records concepts this study type will
+    /// not use, or nil when it will. Advice only: the attach stands. Server
+    /// twin: `experiment_store.concept_not_used_advisory` (the text is pinned
+    /// by `pinned-vector-inputs.json`).
+    static func conceptNotUsedAdvisory(
+        _ manifest: ExperimentManifest, concepts: [String]
+    ) -> String? {
+        guard !concepts.isEmpty, !conceptMachineryOperative(manifest) else { return nil }
+        let kind =
+            switch StudyIntent.derive(from: manifest) {
+            case .agentComparison: "an agent comparison"
+            case .multiAgent: "a multi-agent study"
+            case .conceptStudy: "this study type"
+            }
+        let names = concepts.map { "'\($0)'" }.joined(separator: ", ")
+        let one = concepts.count == 1
+        let them = one ? "it" : "them"
+        return "concept\(one ? "" : "s") \(names) \(one ? "is" : "are") recorded in "
+            + "this draft, but \(kind) does not use, verify, or package \(them). "
+            + "To extract, sweep, or run with \(them), start a new study with "
+            + "`experiment create` and attach there"
+    }
+
     /// A study that would SILENTLY measure baseline only (observed live
     /// 2026-08-11: the c20-* cluster fan-out burned a 4-shard GPU
     /// allocation producing 12 baseline records instead of 96): a
@@ -7001,6 +7024,93 @@ public enum ExperimentStore {
         public let url: URL
         public let label: String
         public let required: Bool
+        /// Whether freeze's git-cleanliness check asks that this input be
+        /// committed. False for what a pinned vector brings: its two files,
+        /// which normally live under gitignored `runs/`, and the source
+        /// concept's data when that concept has another name. Those inputs
+        /// were not on this list before it learned about pinned vectors, and
+        /// asking git about them now would refuse freezes that pass. Their
+        /// bytes are kept by the freeze snapshot instead.
+        public var gitGated = true
+    }
+
+    /// The inputs of a concept attached as a pinned vector artifact.
+    ///
+    /// The BYTES are this concept's primary input: both files, required, for
+    /// a bundle without them cannot steer at all. The data entries follow the
+    /// artifact's SOURCE method and SOURCE concept, because validate reads
+    /// them. A direction that was never read off a concept's stimuli (an
+    /// OptVec vector, an imported Gemma Scope feature, a J-lens token
+    /// direction, a RepE reader's direction) lists none: it has no stimuli and
+    /// no held-out set, and requiring them made such a study impossible to
+    /// package. Server twin: the `pinnedArtifact` branch of
+    /// `experiment_store.pinned_input_entries`; both engines are held to one
+    /// list by `pinned-vector-inputs.json`.
+    private static func pinnedArtifactEntries(
+        _ concept: ExperimentManifest.ConceptRef
+    ) -> [PinnedInputEntry] {
+        var entries: [PinnedInputEntry] = []
+        let name = concept.name
+        func add(
+            _ url: URL, _ what: String, required: Bool, gitGated: Bool = true
+        ) {
+            entries.append(
+                .init(
+                    url: url, label: "concept '\(name)' \(what)",
+                    required: required, gitGated: gitGated))
+        }
+        if let path = concept.vectorArtifact?.path, !path.isEmpty {
+            let base = path.hasPrefix("/")
+                ? URL(filePath: path) : workspaceRoot.appending(path: path)
+            add(
+                base.appendingPathExtension("safetensors"),
+                "pinned vector artifact", required: true, gitGated: false)
+            add(
+                base.appendingPathExtension("json"),
+                "pinned vector artifact sidecar", required: true, gitGated: false)
+        }
+        // A source method this engine does not know is verify's to name; the
+        // list then reads as the server's does, as a paired concept.
+        let method = concept.effectiveMethod ?? .meanDifference
+        let markers = VectorCatalog.conceptsDirectory.appending(component: name)
+        guard method.hasSourceConcept else {
+            // The scoring markers may still exist under the study's own name
+            // for the concept, so the directory stays, optional.
+            add(markers, "markers directory", required: false)
+            return entries
+        }
+        let source = concept.dataConcept
+        let renamed = source != name
+        if renamed {
+            // The marker rubric is keyed on the STUDY's name for the concept,
+            // the stimuli below on the source concept's.
+            add(markers, "markers directory", required: false)
+        }
+        let paired = !method.usesStoryCorpus
+        add(
+            VectorCatalog.conceptsDirectory.appending(component: source),
+            "stimulus directory", required: paired, gitGated: !renamed)
+        if !paired {
+            add(
+                VectorCatalog.emotionsDirectory
+                    .appending(components: source, "stories.jsonl"),
+                "stories.jsonl", required: true, gitGated: !renamed)
+        }
+        if method == .designatedReference, let pin = concept.designatedReference {
+            add(
+                VectorCatalog.emotionsDirectory
+                    .appending(components: pin.name, "stories.jsonl"),
+                "designated reference '\(pin.name)' stories.jsonl",
+                required: true, gitGated: false)
+        }
+        if concept.validationHash != nil || !paired {
+            add(
+                resolveConceptValidation(name: source, isPaired: paired)?.url
+                    ?? conceptValidationURL(name: source, isPaired: paired),
+                "validation.jsonl", required: concept.validationHash != nil,
+                gitGated: !renamed)
+        }
+        return entries
     }
 
     /// THE pin-surface enumeration: every file input the manifest declares,
@@ -7036,6 +7146,10 @@ public enum ExperimentStore {
         // inputs are neither git-gated, snapshotted, nor bundled.
         let machinery = conceptMachineryOperative(manifest)
         for concept in machinery ? manifest.concepts : [] {
+            if concept.options.method == .pinnedArtifact {
+                entries += pinnedArtifactEntries(concept)
+                continue
+            }
             let paired = concept.options.method.isPaired
             // Paired concepts pin their whole stimulus directory; grand-mean
             // concepts keep stimuli under prompts/emotions/ but may still
@@ -7337,11 +7451,11 @@ public enum ExperimentStore {
     /// Absolute URLs of every input the manifest declares — what the stamped
     /// gitCommit must actually contain for the frozen manifest's hashes to be
     /// resolvable to bytes forever. Existence-filtered, deduplicated view
-    /// over `pinnedInputEntries`; shared by the cleanliness gate and its tests.
+    /// over the `gitGated` entries of `pinnedInputEntries`; shared by the cleanliness gate and its tests.
     static func pinnedInputPaths(_ manifest: ExperimentManifest) -> [URL] {
         var seen = Set<String>()
         var urls: [URL] = []
-        for entry in pinnedInputEntries(manifest) {
+        for entry in pinnedInputEntries(manifest) where entry.gitGated {
             let key = entry.url.standardizedFileURL.path
             guard !seen.contains(key),
                 FileManager.default.fileExists(atPath: entry.url.path)
@@ -9135,6 +9249,42 @@ public enum ExperimentStore {
                 source: VectorCatalog.conceptsDirectory
                     .appending(components: ref.name, "markers.json"),
                 destination: "concepts/\(ref.name)/markers.json")
+        }
+        // A pinned vector and the data behind it, laid out as the server's
+        // snapshot lays them out. The vector usually lives under gitignored
+        // `runs/`, so this copy is what keeps the frozen study's bytes beside
+        // it. The manifest keeps naming the file it pinned.
+        for ref in manifest.concepts
+        where machinery && ref.options.method == .pinnedArtifact {
+            if let path = ref.vectorArtifact?.path, !path.isEmpty {
+                let base = path.hasPrefix("/")
+                    ? URL(filePath: path) : workspaceRoot.appending(path: path)
+                for suffix in ["safetensors", "json"] {
+                    plan(
+                        source: base.appendingPathExtension(suffix),
+                        destination: "vector-\(canonicalSlug(ref.name)).\(suffix)")
+                }
+            }
+            plan(
+                source: VectorCatalog.conceptsDirectory
+                    .appending(components: ref.name, "markers.json"),
+                destination: "concepts/\(ref.name)/markers.json")
+            let method = ref.effectiveMethod ?? .meanDifference
+            guard method.hasSourceConcept else { continue }
+            let source = ref.dataConcept
+            guard method.usesStoryCorpus else {
+                plan(
+                    source: VectorCatalog.conceptsDirectory.appending(component: source),
+                    destination: "concepts/\(source)")
+                continue
+            }
+            plan(
+                source: storiesURL(for: source),
+                destination: "emotions/\(source)/stories.jsonl")
+            plan(
+                source: resolveConceptValidation(name: source, isPaired: false)?.url
+                    ?? conceptValidationURL(name: source, isPaired: false),
+                destination: "emotions/\(source)/validation.jsonl")
         }
         func planFile(_ path: String?, role: String) {
             guard let path, !path.isEmpty else { return }
