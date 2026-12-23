@@ -977,8 +977,10 @@ class DurableJobStore:
         # in memory by default, and SQLite puts the rest in a file in the
         # machine's temporary folder. On a node where that file cannot be
         # made, the read fails with "unable to open database file" although
-        # the database is open, and a controller exits at start. Every such
-        # read already holds its rows in memory, so the sort stays there too.
+        # the database is open, and a controller exits at start. The sort
+        # stays in memory instead. Reading the whole list already holds every
+        # row there; the one read that returns less than it sorts, the tail
+        # of each job's log, was measured at 26 MB over a 173 MB store.
         conn.execute("PRAGMA temp_store = MEMORY")
         return conn
 

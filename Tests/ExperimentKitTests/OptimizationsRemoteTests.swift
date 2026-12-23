@@ -303,6 +303,31 @@ import Testing
         #expect(text == "Internal Server Error")
     }
 
+    /// A typed submission refusal carries its repair beside its message
+    /// (`routes._refusal_detail`); the reader gets both, not the sentence alone.
+    @Test func unwrappingDetailKeepsATypedRefusalsRepair() {
+        let body = #"{"detail": {"code": "artifactPin", "message": "refusing to"#
+            + #" replace runs/a/v.json", "repairAction": "  package a draft that"#
+            + #" pins a copy "}}"#
+        guard case .badResponse(let code, let text) =
+            ClusterClient.unwrappingDetail(.badResponse(400, body))
+        else {
+            Issue.record("unexpected case")
+            return
+        }
+        #expect(code == 400)
+        #expect(text == "refusing to replace runs/a/v.json — package a draft that pins a copy")
+        // No repair, no dash.
+        let bare = #"{"detail": {"code": "x", "message": "declined", "repairAction": ""}}"#
+        guard case .badResponse(_, let plain) =
+            ClusterClient.unwrappingDetail(.badResponse(400, bare))
+        else {
+            Issue.record("unexpected case")
+            return
+        }
+        #expect(plain == "declined")
+    }
+
     @Test func unwrappingDetailFormatsStructuredConstraintDetails() {
         // Chat-template constraint 400s carry an OBJECT detail
         // ({message, constraint, modelID}) — surfaced as one readable line,

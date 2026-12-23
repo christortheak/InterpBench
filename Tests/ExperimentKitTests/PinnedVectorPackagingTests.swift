@@ -195,6 +195,83 @@ import Testing
         }
     }
 
+    /// A frozen study kept its own copy of the vector, so the repair for a
+    /// lost run folder is that copy, not a cluster import.
+    @Test func aFrozenStudysMissingVectorIsRepairedFromItsOwnCopy() async throws {
+        try await withTempWorkspace { root in
+            var (manifest, artifact) = try lensStudy(in: root)
+            manifest.sweep = nil
+            let tasks = "prompts/tasks/items.jsonl"
+            try write(root, tasks, "{\"id\":\"t1\",\"text\":\"decide\"}\n")
+            manifest.taskPromptsFile = tasks
+            manifest.taskPromptsHash = ExperimentStore.sha256Hex(
+                try Data(contentsOf: root.appending(path: tasks)))
+            try ExperimentStore.save(manifest)
+            let frozen = try ExperimentStore.freeze(name: "lens-sweep", force: true)
+            let lost = root.appending(path: artifact + ".safetensors")
+            let bytes = try Data(contentsOf: lost)
+            try FileManager.default.removeItem(at: lost)
+            let missing = try refusal { _ = try RunBundlePackager.packageExperiment(frozen) }
+            #expect(missing.gate == .artifactPin)
+            let kept = root.appending(
+                path: "experiments/lens-sweep/pinned/vector-unlike.safetensors")
+            #expect(missing.repairAction.contains(kept.path))
+            #expect(!missing.repairAction.contains("cluster import"))
+            // The repair works: the copy is the pinned bytes.
+            #expect(try Data(contentsOf: kept) == bytes)
+            try FileManager.default.copyItem(at: kept, to: lost)
+            #expect(ExperimentStore.verify(frozen).isEmpty)
+            _ = try RunBundlePackager.packageExperiment(frozen)
+        }
+    }
+
+    /// A vector pinned somewhere other than a run folder (a study the Python
+    /// engine froze pins its snapshot copy) is not something an import brings.
+    @Test func aMissingVectorOutsideRunsIsPutBackWhereItWas() async throws {
+        try await withTempWorkspace { root in
+            var (manifest, _) = try lensStudy(in: root)
+            manifest.concepts[0].vectorArtifact?.path =
+                "experiments/lens-sweep/pinned/vector-unlike"
+            let missing = try refusal { _ = try RunBundlePackager.packageExperiment(manifest) }
+            #expect(missing.gate == .artifactPin)
+            #expect(missing.reason.contains("experiments/lens-sweep/pinned/vector-unlike."))
+            #expect(missing.repairAction.hasPrefix("put the file back at that path"))
+            #expect(!missing.repairAction.contains("cluster import"))
+        }
+    }
+
+    /// The roster a study pins travels with it. Before, the Mac's bundle left
+    /// it out and the engine refused the study where it landed.
+    @Test func aPinnedCandidateRosterIsPackedAndItsAbsenceIsRefusedHere() async throws {
+        try await withTempWorkspace { root in
+            var (manifest, _) = try lensStudy(in: root)
+            #expect(!ExperimentStore.pinnedInputEntries(manifest).contains {
+                $0.label == "SAE candidate manifest"
+            })
+            let roster = "prompts/sae/candidates.json"
+            manifest.saeCandidates = .object([
+                "path": .string(roster), "hash": .string(String(repeating: "0", count: 64)),
+            ])
+            let entry = try #require(
+                ExperimentStore.pinnedInputEntries(manifest).first {
+                    $0.label == "SAE candidate manifest"
+                })
+            #expect(entry.required)
+            #expect(entry.url.path == root.appending(path: roster).path)
+            let missing = try refusal { _ = try RunBundlePackager.packageExperiment(manifest) }
+            #expect(missing.gate == .missingPrerequisite)
+            #expect(missing.reason.contains("SAE candidate manifest at"))
+
+            try write(root, roster, "{\"candidates\":[]}\n")
+            let packed = try packedFiles(try RunBundlePackager.packageExperiment(manifest))
+            #expect(packed.contains(roster))
+            // Freeze does not newly ask git about it.
+            #expect(!ExperimentStore.pinnedInputPaths(manifest).contains {
+                $0.path.hasSuffix(roster)
+            })
+        }
+    }
+
     @Test func anotherMissingInputAndOneOutsideTheWorkspaceAreTypedToo() async throws {
         try await withTempWorkspace { root in
             var (manifest, _) = try lensStudy(in: root)
@@ -254,6 +331,25 @@ import Testing
             #expect(found["concept:unlike:vector"]?.status == .missing)
             #expect(found["concept:unlike:vector"]?.detail.contains(artifact + ".json") == true)
             #expect(!ExperimentStore.verify(manifest).isEmpty)
+        }
+    }
+
+    /// A study of pinned vectors alone needs no neutral corpus: each vector
+    /// carries its norms. The row said "missing" and counted as a blocker.
+    @Test func dataCheckAsksNoCorpusOfAStudyOfPinnedVectorsAlone() async throws {
+        try await withTempWorkspace { root in
+            let (manifest, artifact) = try lensStudy(in: root)
+            #expect(manifest.neutralCorpusHash == nil)
+            let found = rows(manifest, root)
+            #expect(found["neutralCorpus"]?.status == .optional)
+            #expect(found["neutralCorpus"]?.detail.hasPrefix("not needed") == true)
+            #expect(
+                StudyDataReadiness.summary(Array(found.values)).blockers.map(\.id)
+                    == ["taskPrompts"])
+            // The row's path is a file the app can open.
+            let path = try #require(found["concept:unlike:vector"]?.path)
+            #expect(path == artifact + ".safetensors")
+            #expect(FileManager.default.fileExists(atPath: root.appending(path: path).path))
         }
     }
 

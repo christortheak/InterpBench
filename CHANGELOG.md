@@ -12,6 +12,52 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **A study that pins a vector can be packaged** (both clients; reported on
+  the first use of a lens-direction sweep). `remote package` asked a pinned
+  lens direction for a `stories.jsonl` it cannot have, and the Mac's bundle
+  never carried the vector itself. The Python client asked a lens direction
+  and a reader direction for a stimulus directory in the same way.
+  - **What a bundle carries.** Both clients now pack the vector's two files.
+    They pack the source concept's stimuli and validation set only where the
+    vector was derived from a concept that has them. A lens direction, an
+    OptVec vector, an imported SAE feature, and a reader direction need no
+    stories, validation set, or placeholder files. A study with ordinary
+    concepts packs what it packed before.
+  - **`data check` agrees with `verify`** (Mac). A pinned vector has one row
+    for its two files, checked against the pinned digests. A study whose
+    concepts are all pinned vectors is no longer told that it lacks a neutral
+    corpus.
+  - **A packaging stop is a typed refusal with a repair** (Mac). With
+    `--json` it exits `65`. A missing pinned vector answers `artifactPin`,
+    and the repair depends on where the file lives: a frozen study's own copy
+    when it has one, a cluster import for a run folder, and otherwise putting
+    the file back.
+  - **Freeze keeps a copy of the vector** (Mac) at
+    `experiments/<study>/pinned/vector-<concept>.*`. The manifest keeps naming
+    the file it pinned, and freeze does not ask git about a file under
+    `runs/`.
+  - **The engine no longer replaces a vector it already holds.** A bundle
+    whose files under `runs/` match what the engine holds leaves them alone
+    and lists them as `alreadyPresent`. A pinned vector that differs from the
+    engine's copy at the same path is refused at submission, before anything
+    is queued, with a repair. Before, the engine's copy was replaced without
+    a word.
+  - **Attaching a concept to a study type that will not use it says so.** An
+    agent comparison and a multi-agent study record the concept and do not
+    extract, sweep, verify, or package it. The attach still succeeds, with
+    the advisory `conceptNotUsedByStudyType`.
+  - **The Mac packs a pinned SAE candidate roster.** Its absence from the
+    bundle would have been refused on the engine, after the queue.
+  - **A typed submission refusal's repair reaches the Mac's reader.** The Mac
+    printed the engine's sentence and dropped the repair beside it.
+- **A controller reads its job list without a file in the temporary folder**
+  (Python engine). An ordered read of a large job list made SQLite open a
+  temporary file, and on a node where that file could not be made the
+  controller exited at start with `unable to open database file`. The job
+  store now keeps that work in memory, and a failed first read names the
+  store's file. The cause on the reporting node was likely, not proven: the
+  same read fails the same way in a process that cannot open another file.
+
 ## [0.9.27] — 2026-12-22
 
 - **Describe a steering direction in words with an imported natural language

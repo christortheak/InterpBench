@@ -346,6 +346,16 @@ public enum ExperimentStore {
     /// and a second validator of the same file drifts from the first by
     /// construction — the file-hash check is the part that is identical on
     /// both engines, so it is the part that lives here.
+    /// The workspace-relative path of the SAE candidate roster a manifest
+    /// pins, or nil when it pins none (or the pin is malformed, which
+    /// `saeCandidatesPinViolations` names).
+    static func saeCandidatesPath(_ manifest: ExperimentManifest) -> String? {
+        guard case .object(let pin)? = manifest.saeCandidates,
+            case .string(let path)? = pin["path"], !path.isEmpty, !path.hasPrefix("/")
+        else { return nil }
+        return path
+    }
+
     public static func saeCandidatesPinViolations(_ block: JSONValue?) -> [String] {
         guard let block, !isNull(block) else { return [] }
         guard case .object(let pin) = block else {
@@ -7027,10 +7037,11 @@ public enum ExperimentStore {
         /// Whether freeze's git-cleanliness check asks that this input be
         /// committed. False for what a pinned vector brings: its two files,
         /// which normally live under gitignored `runs/`, and the source
-        /// concept's data when that concept has another name. Those inputs
-        /// were not on this list before it learned about pinned vectors, and
-        /// asking git about them now would refuse freezes that pass. Their
-        /// bytes are kept by the freeze snapshot instead.
+        /// concept's data when that concept has another name. False too for
+        /// the SAE candidate roster. Those inputs were not on this list
+        /// before it learned about them, and asking git about them now would
+        /// refuse freezes that pass. Their bytes are kept by the freeze
+        /// snapshot instead.
         public var gitGated = true
     }
 
@@ -7303,6 +7314,17 @@ public enum ExperimentStore {
         }
         add(manifest.judgeRubricFile, "judge rubric", required: true)
         add(manifest.reasoningStyleTaxonomyPath, "reasoning-style taxonomy", required: true)
+        // The SAE candidate roster is a pinned input that verify re-hashes on
+        // both engines, so a bundle without it is refused where it lands.
+        // Declared-only: a study with no roster gains no entry. Not asked of
+        // git, for the reason `gitGated` gives. Server twin: the same entry
+        // in `experiment_store.pinned_input_entries`.
+        if let roster = saeCandidatesPath(manifest) {
+            entries.append(
+                .init(
+                    url: resolveProjectPath(roster), label: "SAE candidate manifest",
+                    required: true, gitGated: false))
+        }
         add(manifest.humanBaseline?.path, "human baseline", required: true)
         add(manifest.humanValidation?.path, "human validation", required: true)
         // A PRESERVED researcher-authored preregistration is a frozen input
@@ -9250,8 +9272,9 @@ public enum ExperimentStore {
                     .appending(components: ref.name, "markers.json"),
                 destination: "concepts/\(ref.name)/markers.json")
         }
-        // A pinned vector and the data behind it, laid out as the server's
-        // snapshot lays them out. The vector usually lives under gitignored
+        // A pinned vector and the data behind it. The vector's two files take
+        // the names the server's snapshot gives them; the data keeps this
+        // snapshot's own layout. The vector usually lives under gitignored
         // `runs/`, so this copy is what keeps the frozen study's bytes beside
         // it. The manifest keeps naming the file it pinned.
         for ref in manifest.concepts
@@ -9339,6 +9362,7 @@ public enum ExperimentStore {
         }
         planFile(manifest.judgeRubricFile, role: "judge-rubric")
         planFile(manifest.reasoningStyleTaxonomyPath, role: "reasoning-style")
+        planFile(saeCandidatesPath(manifest), role: "sae-candidates")
         planFile(manifest.humanBaseline?.path, role: "human-baseline")
         planFile(manifest.humanValidation?.path, role: "human-validation")
 

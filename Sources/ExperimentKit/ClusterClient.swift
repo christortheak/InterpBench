@@ -3269,7 +3269,8 @@ public struct ClusterClient: Sendable {
     /// detail so server refusals surface verbatim instead of as raw JSON.
     /// Chat-template constraint refusals carry a structured detail
     /// (`{"message", "constraint", "modelID"}`) — formatted to one readable
-    /// line here. Public: app views surface server refusals through it too.
+    /// line here, and a typed submission refusal's `repairAction` follows its
+    /// message. Public: app views surface server refusals through it too.
     public static func unwrappingDetail(_ error: ClientError) -> ClientError {
         guard case .badResponse(let code, let text) = error else { return error }
         struct Detail: Decodable { var detail: String }
@@ -3278,6 +3279,7 @@ public struct ClusterClient: Sendable {
                 var message: String
                 var constraint: String?
                 var modelID: String?
+                var repairAction: String?
             }
             var detail: Inner
         }
@@ -3289,8 +3291,11 @@ public struct ClusterClient: Sendable {
             let inner = parsed.detail
             let context = [inner.modelID, inner.constraint]
                 .compactMap { $0 }.joined(separator: ", ")
-            return .badResponse(
-                code, context.isEmpty ? inner.message : "\(inner.message) (\(context))")
+            let sentence = context.isEmpty ? inner.message : "\(inner.message) (\(context))"
+            // A typed submission refusal carries the way on beside its
+            // sentence; a reader who gets only the sentence has no next step.
+            let repair = inner.repairAction?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return .badResponse(code, repair.isEmpty ? sentence : "\(sentence) — \(repair)")
         }
         return error
     }
@@ -5637,28 +5642,45 @@ public enum RunBundlePackager {
     }
 
     /// The refusal for a required input that is not on disk. The repair is for
-    /// the kind of input: a pinned vector is a run's output, which comes back
-    /// with the run that wrote it; anything else is a file the study names.
+    /// the kind of input and for where it lives. A pinned vector under `runs/`
+    /// is a run's output: a frozen study kept its own copy at freeze, and
+    /// otherwise it comes back with the run that wrote it. Anything else is a
+    /// file the study names, to be put back where it was.
     private static func missingInput(
         _ entry: ExperimentStore.PinnedInputEntry, manifest: ExperimentManifest
     ) -> ExperimentError {
-        let isVector = manifest.concepts.contains {
+        let sentence =
+            "cannot package '\(manifest.name)': pinned input "
+            + "missing — \(entry.label) at \(entry.url.path)"
+        let verify = "steerlab-cli experiment verify \(manifest.name)"
+        let concept = manifest.concepts.first {
             entry.label == "concept '\($0.name)' pinned vector artifact"
                 || entry.label == "concept '\($0.name)' pinned vector artifact sidecar"
         }
+        let runs = VectorCatalog.projectRoot.appending(component: "runs")
+            .standardizedFileURL.path + "/"
+        guard let concept, entry.url.standardizedFileURL.path.hasPrefix(runs) else {
+            return .refusing(
+                concept == nil ? .missingPrerequisite : .artifactPin, sentence,
+                repair: "put the file back at that path ; then \(verify)  (or pin "
+                    + "another file in a draft of the study)")
+        }
+        // The copy freeze kept beside the frozen study, when there is one.
+        let kept = ExperimentStore.directory.appending(
+            components: manifest.name, "pinned",
+            "vector-\(ExperimentStore.canonicalSlug(concept.name)).\(entry.url.pathExtension)")
+        if FileManager.default.fileExists(atPath: kept.path) {
+            return .refusing(
+                .artifactPin, sentence,
+                repair: "the frozen study kept its own copy of this file at "
+                    + "\(kept.path): copy it to the path above ; then \(verify)")
+        }
         return .refusing(
-            isVector ? .artifactPin : .missingPrerequisite,
-            "cannot package '\(manifest.name)': pinned input "
-                + "missing — \(entry.label) at \(entry.url.path)",
-            repair: isVector
-                ? "steerlab-cli cluster import --site <site> && steerlab-cli "
-                    + "experiment verify \(manifest.name)  (for a vector made on "
-                    + "a cluster; for one made here, put its run folder back. A "
-                    + "draft can also pin another copy: steerlab-cli experiment "
-                    + "attach-artifact)"
-                : "put the file back at that path ; then steerlab-cli experiment "
-                    + "verify \(manifest.name)  (or pin another file in a draft of "
-                    + "the study)")
+            .artifactPin, sentence,
+            repair: "steerlab-cli cluster import --site <site> && \(verify)  (for a "
+                + "vector made on a cluster; for one made here, put its run folder "
+                + "back. A draft can also pin another copy: steerlab-cli experiment "
+                + "attach-artifact)")
     }
 
     /// Workspace-relative bundle arcname for a pinned input, or nil when the

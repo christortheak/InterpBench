@@ -691,7 +691,13 @@ public enum StudyDataReadiness {
             (try? StimulusSet.loadTexts(url: resolve(corpusPath))) != nil
         // Needed only where concepts are OPERATIVE (carried-inert concepts
         // must not make the corpus read as a blocker).
-        let corpusNeeded = machinery && !manifest.concepts.isEmpty
+        // A pinned vector carries its own norms in its sidecar, so a study
+        // whose concepts are all pinned vectors needs no corpus unless it
+        // pins one, which is also when a bundle carries it.
+        let corpusNeeded =
+            machinery
+            && (manifest.neutralCorpusHash != nil
+                || manifest.concepts.contains { !$0.isPinnedArtifact })
         rows.append(
             DataRequirement(
                 id: "neutralCorpus",
@@ -705,8 +711,11 @@ public enum StudyDataReadiness {
                     : corpusNeeded
                         ? "missing — residual-norm units (the α denominator) are "
                             + "measured on this corpus; attach pins it when present"
-                        : "no concepts attached yet — needed once a concept's α is "
-                            + "reported in residual-norm units"))
+                        : machinery && !manifest.concepts.isEmpty
+                            ? "not needed — every concept here is a pinned vector, "
+                                + "which carries its own residual norms"
+                            : "no concepts attached yet — needed once a concept's α "
+                                + "is reported in residual-norm units"))
 
         rows.append(
             jlensReadoutRequirement(
@@ -816,7 +825,9 @@ public enum StudyDataReadiness {
             DataRequirement(
                 id: "concept:\(ref.name):vector", title: "pinned vector — \(ref.name)",
                 kind: .pinnedVector, status: status,
-                path: path.isEmpty ? "runs/" : path + ".safetensors (+ .json)",
+                // The tensor file alone: the app resolves this path to show
+                // and reveal the file. The sidecar is in the sentence.
+                path: path.isEmpty ? "runs/" : path + ".safetensors",
                 detail: detail)
         }
         guard let pin = ref.vectorArtifact, !path.isEmpty else {
@@ -839,8 +850,8 @@ public enum StudyDataReadiness {
                 + "vector was pinned — put the pinned file back, or attach the vector "
                 + "again in a draft")
         }
-        return row(.present, "both files are here and match what was pinned; the study "
-            + "steers with these bytes")
+        return row(.present, "this file and its .json sidecar are here and match what "
+            + "was pinned; the study steers with these bytes")
     }
 
     private static func validationRequirement(

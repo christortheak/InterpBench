@@ -128,6 +128,12 @@ scientific admission, including residual-norm and substrate requirements;
 inspection alone does not certify attachability. Supply `--source-concept` or `--eval-run` only when
 required by the artifact's provenance, never to bypass a refusal.
 
+A pinned vector travels with its study: packaging carries both of its files.
+A direction that was not derived from a concept's stimuli (a lens direction,
+an OptVec vector, an imported SAE feature, or a reader direction) needs no
+stories, validation set, or placeholder files. An agent comparison and a
+multi-agent study do not use concepts, and an attach to one says so.
+
 Keep preview and apply on the same client, in the same workspace: review
 tokens are authoring preconditions, not portable scientific identifiers. The
 client preserves complete prompt records and uses its scientific store for
