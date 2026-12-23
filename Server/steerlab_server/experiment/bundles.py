@@ -1390,6 +1390,8 @@ def _plan_import(tar, meta: dict, members, *, target: str,
     member_limit = max_member_bytes()
     run_bundle = meta.get("kind") == "runBundle"
     runs_prefix = os.path.join(target, "runs") + os.sep
+    document = _bundled_manifest(tar, meta)
+    pinned_vectors = set(pinned_vector_members(document or {}))
     for member in members:
         if member.isdir() or member.name in {"steerlab-bundle.json",
                                              "steerlab-evidence.json"}:
@@ -1459,10 +1461,13 @@ def _plan_import(tar, meta: dict, members, *, target: str,
         # time, and a destination that appears after it must meet the same
         # rule, not slip past it.
         #
-        # A run bundle's file that a run directory already holds byte for byte
-        # is not an overwrite: it is accepted and left alone. The usual case
-        # is a pinned vector derived on this engine and sent back to it.
+        # A run directory's file that this workspace already holds byte for
+        # byte is left alone rather than replaced by itself. The usual case is
+        # a pinned vector derived on this engine and sent back to it, which is
+        # accepted even by a caller that permits no overwriting; for any other
+        # file that caller still gets the refusal below.
         unchanged = (run_bundle and dest.startswith(runs_prefix)
+                     and (allow_overwrite or member.name in pinned_vectors)
                      and os.path.isfile(dest) and sha256_file(dest) == expected)
         if os.path.exists(dest) and not allow_overwrite and not unchanged:
             raise BundleError(
@@ -1471,7 +1476,6 @@ def _plan_import(tar, meta: dict, members, *, target: str,
                                    expected=expected,
                                    may_overwrite=bool(allow_overwrite),
                                    unchanged=unchanged))
-    document = _bundled_manifest(tar, meta)
     conflict = (pinned_vector_conflict(meta, document, target)
                 if document is not None else None)
     if conflict:
