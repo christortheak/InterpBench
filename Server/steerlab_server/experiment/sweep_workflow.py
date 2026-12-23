@@ -305,6 +305,28 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # concept's cells are scored on ITS OWN rows, so the baseline pass runs
     # once per DISTINCT file (keyed by content hash — the singular
     # declaration therefore keeps its single shared baseline pass).
+    # The sweep's answer-token readouts (the logprobShift objective's choice
+    # rows and the battery's choice items) read their prompts by the sweep's
+    # own prompt reading, as a study run's do: a long choice prompt is read in
+    # the chunks the sweep's generation would read it in, for the baseline,
+    # every cell, and every matched control alike. A new sweep records that
+    # it does (``prompt_reading.READOUTS_KEY``); a resumed sweep continues as
+    # it began, so one started before this keeps its single pass and every
+    # cell of one sweep is scored the same way. Handed on only when the
+    # reading chunks at all, so every other sweep's calls are unchanged.
+    readout_reading = prompt_reading.readout_reading(
+        prompt_reading.active_reading.get(), resumed_from=resume_directory)
+    readout_kwargs = ({"reading": readout_reading}
+                      if prompt_reading.chunks_any_prompt(readout_reading)
+                      else {})
+    if (resume_directory is not None and readout_reading is None
+            and prompt_reading.chunks_any_prompt(
+                prompt_reading.active_reading.get())
+            and objective.metric == "logprobShift"):
+        _log("note: this sweep was started before its choice objective read "
+             "prompts by the sweep's prompt reading, so its choice rows "
+             "continue in a single pass at every length, as its finished "
+             "cells were scored. Start a new sweep to read them in chunks.")
     choice_baseline_by_hash: dict[str, dict[str, float]] = {}
     if objective.metric == "logprobShift":
         for concept_ref in manifest.concepts:
@@ -315,7 +337,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                  f"{len(chosen.rows)} rows)…")
             choice_baseline_by_hash[chosen.hash] = choice_scoring.choice_target_logprobs(
                 model, manifest, chosen.rows, [],
-                should_cancel=should_cancel, log=_log)
+                should_cancel=should_cancel, log=_log, **readout_kwargs)
     judge_rubric, judge_panel = "", []
     judge_rubric_hash = None
     deferred_judging = (objective.metric == "judgeScore"
@@ -470,7 +492,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             f"exp-{name}-sweep", root)
         run_artifacts.write_config_snapshot(
             manifest, run_directory, "sweep", model=model, root=root, log=_log,
-            notes={**_sweep_notes(model, generation_settings),
+            notes={**_sweep_notes(model, generation_settings,
+                                  readouts_follow_rule=True),
                    sweep_inputs.RECORD_KEY: live_inputs})
         # Persist the sweep's re-derived vectors as first-class extraction
         # artifacts (same helper as extract/validate — never a parallel
@@ -566,7 +589,7 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
         total = len(battery_items)
         correct = 0
         generate_fn, choice_fn = choice_scoring.battery_backends(
-            model, manifest.model_id, injections)
+            model, manifest.model_id, injections, **readout_kwargs)
         for i, item in enumerate(battery_items, start=1):
             cancellation.cancel_checkpoint(should_cancel, _log,
                                f"{label} battery {i}/{total}")
@@ -619,7 +642,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
             return choice_scoring.mean_logprob_shift(
                 choice_scoring.choice_target_logprobs(model, manifest, chosen.rows,
                                         injections,
-                                        should_cancel=should_cancel, log=_log),
+                                        should_cancel=should_cancel, log=_log,
+                                        **readout_kwargs),
                 choice_baseline_by_hash[chosen.hash])
         if objective.metric == "judgeScore":
             if deferred_judging:
@@ -1134,7 +1158,8 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
                             choice_scoring.choice_target_logprobs(
                                 model, manifest, chosen.rows,
                                 control_injections,
-                                should_cancel=should_cancel, log=_log),
+                                should_cancel=should_cancel, log=_log,
+                                **readout_kwargs),
                             choice_baseline_by_hash[chosen.hash])
                     else:
                         control_texts = _dev_texts(
@@ -2117,22 +2142,31 @@ def write_answers_summary(run_directory: str, rows: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def _sweep_notes(model, generation: dict) -> dict:
+def _sweep_notes(model, generation: dict, *,
+                 readouts_follow_rule: bool = False) -> dict:
     """The sweep's ``config.json`` notes: its prompt reading, and the
     settings its generations ran under (:data:`GENERATION_NOTES_KEY`)."""
-    return {**(_prompt_reading_notes(model) or {}),
+    return {**(_prompt_reading_notes(
+                model, readouts_follow_rule=readouts_follow_rule) or {}),
             GENERATION_NOTES_KEY: generation}
 
 
-def _prompt_reading_notes(model) -> dict | None:
+def _prompt_reading_notes(model, *,
+                          readouts_follow_rule: bool = False) -> dict | None:
     """The sweep's prompt reading for its config.json notes: the rule the
     sweep resolved (``sweep`` sets it), with the counts left empty, since a
-    sweep's prompts are not measured for it."""
+    sweep's prompts are not measured for it.
+
+    ``readouts_follow_rule`` (a sweep with a selection criterion, from the
+    release that made its choice objective and its battery's choice items
+    read by this rule) adds ``prompt_reading.READOUTS_KEY``, the mark a
+    resumed sweep reads to continue as it began."""
     reading = prompt_reading.active_reading.get()
     if reading is None:
         return None
     return {prompt_reading.RECORD_KEY: prompt_reading.record(
-        reading, device=generate._model_device(model), counts=None)}
+        reading, device=generate._model_device(model), counts=None,
+        readouts_follow_rule=readouts_follow_rule)}
 
 
 def _sweep_impl(name, manifest, model, root, layer_fractions, alphas, prompt,

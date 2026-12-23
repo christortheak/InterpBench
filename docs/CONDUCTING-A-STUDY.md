@@ -1724,7 +1724,8 @@ force under their two names, and, for a study run made from this release on,
 `answerTokenReadoutsFollowRule: true`: its answer-token readouts read their
 prompts by the same rule (see **Answer-token readouts** below). A panel records the rule and leaves the three
 counts empty, since its turn prompts grow while it runs; a sweep records the
-rule the same way. A scripted-transcript item is counted as the whole
+rule the same way, with `answerTokenReadoutsFollowRule: true` when its own
+answer-token readouts follow it. A scripted-transcript item is counted as the whole
 conversation generation reads, not its display text. On CUDA,
 `device-memory.json` holds the run's peak allocated and reserved GPU memory
 (empty until something is measured) and every card the run used, and
@@ -1788,10 +1789,19 @@ submit --resume` also gets a memory-check advisory when that single pass may
 not fit the card. Start a new run to read them in chunks. A merge of shards whose readouts read any of the study's
 prompts differently is refused, with the same repair as for generation. The
 capability snapshot's `longPromptReading` lists
-`answerTokenReadoutsFollowRule` on an engine that does this. Other uses of
-answer-token scoring (a sweep's `logprobShift` objective, a capability
-battery scored outside a run, optvec, and J-lens) read in one pass, and the
-Mac's own engine reads every readout's prompt in one pass.
+`answerTokenReadoutsFollowRule` on an engine that does this.
+
+A sweep's answer-token readouts follow the sweep's rule in the same way: the
+choice rows of a `logprobShift` objective (for the baseline, every cell, and
+every matched control) and the choice items of its battery. A sweep whose
+decision item is a long document can therefore be scored on the card that
+runs the study. The sweep records `answerTokenReadoutsFollowRule: true`, and
+a sweep started before this keeps its single pass when resumed, so every
+cell of one sweep is scored the same way; its log says so. Through 0.9.28 a
+sweep's objective read every prompt in one pass. Other uses of answer-token
+scoring (a capability battery scored outside a run or a sweep, optvec, and
+J-lens) read in one pass, and the Mac's own engine reads every readout's
+prompt in one pass.
 
 **Limits.** The rule says how a prompt is read, not whether it fits: the
 submission's memory check sizes that, and the chunk size a plan chooses is

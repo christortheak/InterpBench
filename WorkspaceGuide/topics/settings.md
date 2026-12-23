@@ -318,7 +318,9 @@ own engine runs the study with a note that the declaration applies to the
 Python engine.
 
 The memory check sizes the job by the longest prompt, measured with the
-run's own token count, plus `maxTokens` and `reasoningMaxTokens`. It refuses
+run's own token count, plus `maxTokens` and `reasoningMaxTokens`. A sweep
+whose objective is `logprobShift` is sized by the longest of its choice
+prompts, which it reads for the baseline, every cell, and every control. It refuses
 only when the weights and that cache cannot fit the card. The prompt pass's
 working memory is an estimate: when it exceeds the card, the check advises
 and does not refuse. A model always loads onto one GPU.
@@ -331,6 +333,9 @@ at it. The run records this as `answerTokenReadoutsFollowRule` in
 keeps reading its readouts in one pass when resumed, and its log says so. A
 long prompt read that way may not fit the card, so start a new run to read
 them in chunks.
+A sweep reads its choice prompts and its battery's choice items by the same
+rule, so a sweep can score a long decision item. A sweep started before this
+keeps reading them in one pass when resumed.
 The Mac's own engine reads every readout's prompt in one pass.
 
 **`set-evaluation-sampling <name> <n> <seed>`** — declares the study's

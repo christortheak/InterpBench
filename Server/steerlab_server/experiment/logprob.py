@@ -19,9 +19,10 @@ How often the prompt is read: once per item when every option is one token
 all of them), and once per option otherwise. How it is read: in a single pass,
 unless the caller passes a prompt reading (``reading``) that chunks a prompt
 of this length; then the cache is filled by ``generate._chunked_prefill``
-exactly as a chunked generation fills it (issue #8). A study run passes the
-run's own reading, so a study that can generate at a length can also be read
-out at it; every other caller passes none and reads in a single pass.
+exactly as a chunked generation fills it (issue #8). A study run and a sweep
+each pass their own reading, so a study that can generate at a length can
+also be read out at it; every other caller passes none and reads in a single
+pass.
 
 Multi-token options are supported: the option score is the joint log-probability
 (sum of per-token logprobs), with the length-normalized mean also reported.
@@ -304,12 +305,12 @@ def score_options(model: SteeredModel, prompt: str, options: list[str], *,
     """Score every answer option as a continuation of the rendered prompt.
 
     ``reading`` is the prompt reading to read the prompt by (issue #8): a
-    study run passes its own (``prompt_reading.readout_reading``), so a
-    prompt the run's generation reads in chunks is read out in the same
-    chunks. None — every other caller: optvec, J-lens g0, a sweep's
-    objective, a battery outside a run — reads every prompt in a single
-    pass, as before. So does a reading that does not chunk a prompt of this
-    length.
+    study run and a sweep each pass their own
+    (``prompt_reading.readout_reading``), so a prompt their generation reads
+    in chunks is read out in the same chunks. None — every other caller:
+    optvec, J-lens g0, a battery outside a run or a sweep — reads every
+    prompt in a single pass, as before. So does a reading that does not
+    chunk a prompt of this length.
 
     The prompt is read once per item when every option is a single token,
     and once per option otherwise (:func:`_step_logits`).

@@ -12,6 +12,25 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+- **A sweep can score a long decision item** (Python engine; reported from a
+  sweep on a 100,000-token case packet). A sweep whose objective is
+  `logprobShift` read each choice prompt in a single pass, so it ran out of
+  GPU memory at its first step on a prompt that a study run reads in chunks
+  on the same card.
+  - **The sweep's readouts follow its prompt reading.** The choice rows (for
+    the baseline, every cell, and every matched control) and the battery's
+    choice items are read by the rule the sweep's generation uses. Steering
+    lands where it did: at the end of the prompt and at each option token. A
+    prompt under the rule's threshold is read exactly as before. The sweep
+    records `answerTokenReadoutsFollowRule: true`. A sweep started before
+    this keeps its single pass when resumed, and its log says so.
+  - **The memory check measures the choice prompts.** For a sweep,
+    `submit` and `submit-bundle` count the declared choice files and size
+    the card by the longest, where they used a 2,048-token allowance and
+    answered that the job fits. The reading sent to the job is planned from
+    that length, and weights and cache that cannot fit the card refuse
+    before the queue. A sweep with another objective is sized as before.
+
 ## [0.9.28] — 2026-12-22
 
 - **A study that pins a vector can be packaged** (both clients; reported on

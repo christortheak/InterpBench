@@ -89,6 +89,8 @@ RECORD_KEY = DECLARATION_KEY
 #: prompts by the run's rule, as its generation does (issue #8). A record
 #: without it was written by an engine whose readouts read every prompt in a
 #: single pass at every length, and that run keeps doing so when resumed.
+#: A sweep with a selection criterion records it the same way, for its
+#: choice objective and its battery's choice items.
 READOUTS_KEY = "answerTokenReadoutsFollowRule"
 VERB = "set-prompt-reading"
 
@@ -705,9 +707,9 @@ def record(reading: PromptReading, *, device, counts: list[list[int]] | None,
     rendering of any prompt). None, as for a panel whose turn prompts grow
     while it runs, leaves all three null: not established at the start.
 
-    ``readouts_follow_rule`` (a study run) adds :data:`READOUTS_KEY`: the
-    run's answer-token readouts read prompts by this rule. A panel and a
-    sweep, whose readouts (if any) read in a single pass, record no such key."""
+    ``readouts_follow_rule`` (a study run, and a sweep with a selection
+    criterion) adds :data:`READOUTS_KEY`: its answer-token readouts read
+    prompts by this rule. A panel records no such key."""
     env = os.environ if environ is None else environ
     kind = device_kind(device)
     flat = [n for row in counts or [] for n in row]
@@ -744,9 +746,10 @@ def readouts_follow_rule(entry) -> bool:
     return isinstance(entry, dict) and entry.get(READOUTS_KEY) is True
 
 
-def readout_reading(reading: PromptReading, *,
+def readout_reading(reading: PromptReading | None, *,
                     resumed_from: str | None = None) -> PromptReading | None:
-    """The reading a study run's answer-token readouts use (issue #8).
+    """The reading a study run's answer-token readouts use (issue #8), and a
+    sweep's (its choice objective and its battery's choice items).
 
     A new run reads them by its own ``reading``, the rule its generation
     uses, and records so (:data:`READOUTS_KEY`). A resumed run continues as

@@ -409,6 +409,8 @@ def submit_study(experiment: str, *, verb: str, jobs: JobManager,
                                   profile=profile, planned_records=planned,
                                   verb=verb, shard_count=parallel,
                                   prompts_text=prompts_text, device=device,
+                                  choice_texts=_choice_texts_for_study(
+                                      manifest, root, verb),
                                   fixed_reading_plan=resumed_plan,
                                   readouts_single_pass=(
                                       _resumed_readouts_single_pass(
@@ -655,7 +657,9 @@ def submit_run_bundle(bundle_path: str, *, verb: str, jobs: JobManager,
     preflight = _preflight_report(manifest=manifest, resources=slurm_resources,
                                   profile=profile, planned_records=planned,
                                   verb=verb, shard_count=parallel,
-                                  prompts_text=prompts_text, device=device)
+                                  prompts_text=prompts_text, device=device,
+                                  choice_texts=_choice_texts_for_bundle(
+                                      bundle_path, manifest, verb))
     overridden = _gate_on_preflight(preflight, dry_run=dry_run, force=force)
     # ONE reading for every job of this submission, shards included.
     reading_plan = _reading_plan(preflight, manifest, verb)
@@ -1727,7 +1731,8 @@ def _preflight_report(*, manifest: Manifest | None, resources: SlurmResources,
                       device: str | None = None,
                       fixed_reading_plan: dict | None = None,
                       readouts_single_pass: bool = False,
-                      artifact_root: str | None = None) -> dict:
+                      artifact_root: str | None = None,
+                      choice_texts: dict | None = None) -> dict:
     checks: list[dict] = []
     if verb in MODEL_FREE_VERBS:
         # Same check ids, honest "not applicable" verdicts: a model-free verb
@@ -1751,7 +1756,8 @@ def _preflight_report(*, manifest: Manifest | None, resources: SlurmResources,
     if model_checks is None and manifest is not None:
         try:
             measured = _measure_prompts(manifest, prompts_text, verb,
-                                        artifact_root=artifact_root)
+                                        artifact_root=artifact_root,
+                                        choice_texts=choice_texts)
         except Exception as exc:  # noqa: BLE001 - never raises; belt and braces
             measured = {"measured": False,
                         "reason": f"{type(exc).__name__}: {exc}"}
@@ -1764,6 +1770,7 @@ def _preflight_report(*, manifest: Manifest | None, resources: SlurmResources,
                                 verb=verb, fixed_plan=fixed_reading_plan,
                                 readouts_single_pass=readouts_single_pass,
                                 artifact_root=artifact_root,
+                                choice_texts=choice_texts,
                                 measured=measured)),
         ("walltime", lambda: model_checks[2] if model_checks
          else _check_walltime(manifest, resources, planned_records, profile,
@@ -2079,6 +2086,69 @@ def _prompts_text_for_bundle(bundle_path: str, manifest: Manifest | None,
         return None
 
 
+def _sweep_choice_files(manifest: Manifest | None) -> list[str]:
+    """The workspace-relative files a sweep's ``logprobShift`` objective
+    reads its choice rows from (``manifest.sweep_choice_pin_entries``, the
+    pin surface's own list): the one study-wide file, or one per concept.
+    Empty for any other objective, which reads none."""
+    from ..experiment import manifest as manifest_mod
+    if manifest is None:
+        return []
+    return sorted({rel for _concept, rel, _pin, _label
+                   in manifest_mod.sweep_choice_pin_entries(
+                       manifest.raw.get("sweep"))})
+
+
+def _choice_texts_for_study(manifest: Manifest | None, root: str | None,
+                            verb: str) -> dict | None:
+    """``{file: text}`` for the choice files a sweep of this study scores its
+    objective on, read from the workspace (None for a file that cannot be
+    read). None when the submission is not a sweep or the sweep reads no
+    choice file: the memory check then measures nothing more than before."""
+    if verb != "sweep":
+        return None
+    files = _sweep_choice_files(manifest)
+    if not files:
+        return None
+    texts: dict = {}
+    for rel in files:
+        path = rel if os.path.isabs(rel) else os.path.join(
+            root or paths.project_root(), rel)
+        try:
+            with open(path, encoding="utf-8") as handle:
+                texts[rel] = handle.read()
+        except (OSError, UnicodeDecodeError):
+            texts[rel] = None
+    return texts
+
+
+def _choice_texts_for_bundle(bundle_path: str, manifest: Manifest | None,
+                             verb: str) -> dict | None:
+    """:func:`_choice_texts_for_study` for a bundle: each choice file read
+    from the bundle's own member, never unpacked."""
+    if verb != "sweep":
+        return None
+    files = _sweep_choice_files(manifest)
+    if not files:
+        return None
+    texts: dict = {rel: None for rel in files}
+    try:
+        with tarfile.open(bundle_path, "r:gz") as tar:
+            for rel in files:
+                try:
+                    member = tar.getmember(rel.replace(os.sep, "/"))
+                    handle = tar.extractfile(member)
+                    if handle is None:
+                        continue
+                    with handle:
+                        texts[rel] = handle.read().decode("utf-8")
+                except (KeyError, UnicodeDecodeError):
+                    continue
+    except Exception:  # noqa: BLE001 - malformed bundle → degraded preflight
+        pass
+    return texts
+
+
 def _condition_count(manifest: Manifest) -> int:
     """How many conditions a run writes records for, counting the implicit
     baseline. One definition, read by the planned-record math and by the
@@ -2208,7 +2278,8 @@ TASK_PROMPT_VERBS = ("run", "pipeline")
 
 def _measure_prompts(manifest: Manifest, prompts_text: str | None,
                      verb: str = "run", *,
-                     artifact_root: str | None = None) -> dict:
+                     artifact_root: str | None = None,
+                     choice_texts: dict | None = None) -> dict:
     """The longest prompt's exact token count, counted as the run counts it:
     every task prompt under every arm's render settings, by the run's own
     two functions (``condition_execution.run_arm_render_settings`` and
@@ -2230,7 +2301,15 @@ def _measure_prompts(manifest: Manifest, prompts_text: str | None,
     transcript), or an unreadable prompt file each answer ``measured: False``
     with the reason in plain words, and the memory check keeps today's
     2,048-token prompt allowance.
+
+    A sweep whose objective is ``logprobShift`` reads one set of prompts that
+    can be long: its choice rows. ``choice_texts`` (``{file: text}``, from
+    :func:`_choice_texts_for_study` or :func:`_choice_texts_for_bundle`) is
+    their text, and the longest of them is what such a sweep is sized by
+    (:func:`_measure_choice_prompts`).
     """
+    if verb == "sweep" and _sweep_choice_files(manifest):
+        return _measure_choice_prompts(manifest, choice_texts)
     if verb not in TASK_PROMPT_VERBS:
         # Extraction, validation, a sweep's development prompts, and judging
         # never read the study's task prompts; sizing them by the task
@@ -2285,6 +2364,73 @@ def _measure_prompts(manifest: Manifest, prompts_text: str | None,
     if unread:
         result["agentArmsNotMeasured"] = unread
     return result
+
+
+#: ``measured.promptsMeasured`` for a sweep sized by its choice prompts.
+SWEEP_CHOICE_PROMPTS = "sweepChoicePrompts"
+
+
+def _measure_choice_prompts(manifest: Manifest, choice_texts: dict | None) -> dict:
+    """The longest choice prompt of a ``logprobShift`` sweep, counted as the
+    sweep's objective renders it (``prompt_render.render`` under the study's
+    own prompt settings, the call ``logprob.score_options`` makes), with the
+    tokenizer from the model cache only. The baseline, every cell, and every
+    matched control read these rows, so the card must hold the longest.
+
+    Like :func:`_measure_prompts`, never raises and never downloads. A row
+    this cannot read is skipped: the sweep's own loader refuses it by name
+    when the sweep starts. The sweep's development prompts and battery are
+    not counted; they are short by design."""
+    files = _sweep_choice_files(manifest)
+    unread = [rel for rel in files
+              if not isinstance((choice_texts or {}).get(rel), str)]
+    if unread:
+        return {"measured": False,
+                "reason": ("the sweep's choice prompts ("
+                           + ", ".join(unread) + ") could not be read here")}
+    prompts: list[str] = []
+    for rel in files:
+        for line in choice_texts[rel].splitlines():
+            try:
+                row = json.loads(line) if line.strip() else None
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            prompt = row.get("prompt") if row.get("prompt") is not None \
+                else row.get("text")
+            if isinstance(prompt, str):
+                prompts.append(prompt)
+    if not prompts:
+        return {"measured": False,
+                "reason": "the sweep's choice prompt files have no readable rows"}
+    from ..experiment import prompt_render, token_preflight
+    try:
+        tokenizer = token_preflight._tokenizer(
+            manifest.model_id, manifest.model_revision, local_files_only=True)
+    except Exception as exc:  # noqa: BLE001 - no tokenizer here is not a refusal
+        return {"measured": False,
+                "reason": (f"this server's model cache has no tokenizer for "
+                           f"{manifest.model_id} ({type(exc).__name__})")}
+    try:
+        counts = [prompt_render.render(
+            tokenizer, prompt, model_id=manifest.model_id,
+            prompt_mode=manifest.prompt_mode,
+            system_prompt=manifest.system_prompt,
+            qwen_thinking_enabled=manifest.qwen_thinking_enabled,
+        ).prompt_token_count for prompt in prompts]
+    except Exception as exc:  # noqa: BLE001 - the sweep's own render refuses loudly
+        return {"measured": False,
+                "reason": (f"the sweep's choice prompts could not be rendered "
+                           f"here ({type(exc).__name__}: {exc})")}
+    try:
+        window = token_preflight.context_window(
+            manifest.model_id, manifest.model_revision, local_files_only=True)
+    except Exception:  # noqa: BLE001 - the window is reported, never needed
+        window = None
+    return {"measured": True, "longestPromptTokens": max(counts),
+            "promptCount": len(counts), "renderings": 1,
+            "contextWindow": window, "promptsMeasured": SWEEP_CHOICE_PROMPTS}
 
 
 def _arm_render_settings(manifest: Manifest,
@@ -2352,8 +2498,14 @@ def _check_memory_fit(manifest: Manifest | None,
                       fixed_plan: dict | None = None,
                       readouts_single_pass: bool = False,
                       artifact_root: str | None = None,
+                      choice_texts: dict | None = None,
                       measured: dict | None = None) -> dict:
     """Size one GPU against the study (issue #6).
+
+    A sweep whose objective is ``logprobShift`` is sized by its longest
+    choice prompt (``choice_texts``; ``data.promptsMeasured`` says so): the
+    baseline, every cell, and every matched control read those rows by the
+    job's reading.
 
     ``measured`` is the submission's one count of its task prompts
     (:func:`_measure_prompts`, made once in :func:`_preflight_report` and
@@ -2444,7 +2596,8 @@ def _check_memory_fit(manifest: Manifest | None,
     dtype_note = (config or {}).get("torch_dtype")
     if measured is None:
         measured = _measure_prompts(manifest, prompts_text, verb,
-                                    artifact_root=artifact_root)
+                                    artifact_root=artifact_root,
+                                    choice_texts=choice_texts)
     prompt_tokens = (measured["longestPromptTokens"] if measured["measured"]
                      else PREFLIGHT_PROMPT_BUDGET_TOKENS)
     reasoning = int(manifest.reasoning_max_tokens or 0)
@@ -2472,6 +2625,13 @@ def _check_memory_fit(manifest: Manifest | None,
         f" The prompt length was not measured ({measured['reason']}), so the "
         f"cache is sized for a {PREFLIGHT_PROMPT_BUDGET_TOKENS:,}-token prompt "
         "allowance; a longer prompt needs more."))
+    if measured["measured"] and measured.get("promptsMeasured"):
+        # A sweep sized by its choice prompts says which prompts it measured.
+        data["promptsMeasured"] = measured["promptsMeasured"]
+        unmeasured_note = (
+            " Sized for the longest of the sweep's choice prompts "
+            f"({prompt_tokens:,} tokens), which its objective reads for the "
+            "baseline, every cell, and every control.")
     unread_agents = measured.get("agentArmsNotMeasured")
     if unread_agents:
         data["agentArmsNotMeasured"] = unread_agents
