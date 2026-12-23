@@ -234,8 +234,9 @@ Python engine.
 
 The memory check sizes the job by the longest prompt, measured with the
 run's own token count, plus `maxTokens` and `reasoningMaxTokens`. A sweep
-whose objective is `logprobShift` is sized by the longest of its choice
-prompts, which it reads for the baseline, every cell, and every control. It refuses
+whose objective is `logprobShift` also measures its choice prompts, which it
+reads for the baseline, every cell, and every control, and is sized by the
+longest of them when that is more than its generations need. It refuses
 only when the weights and that cache cannot fit the card. The prompt pass's
 working memory is an estimate: when it exceeds the card, the check advises
 and does not refuse. A model always loads onto one GPU.

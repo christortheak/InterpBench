@@ -187,6 +187,33 @@ def test_a_resumed_sweep_keeps_reading_its_choice_rows_in_chunks(
     # the finished cell was.
     assert calls == [(False, CUDA_DEFAULT), (True, CUDA_DEFAULT)]
     assert not [line for line in lines if "continue in a single pass" in line]
+    assert not [line for line in lines if "it was started with" in line]
+
+
+def test_a_resumed_sweep_keeps_its_own_reading_under_another_plan(
+        tmp_path, monkeypatch):
+    """Nothing compares a resumed sweep's readings, so a resume can be handed
+    a plan with another rule. Its choice rows keep the rule its record
+    states, so the cells scored before and after the park are read alike,
+    and its log says so."""
+    root = str(tmp_path)
+    _workspace(root, "replanned")
+    calls = []
+    _readouts(monkeypatch, calls)
+    run_dir = _park_after_the_first_cell(root, "replanned", monkeypatch)
+    calls.clear()
+    lines = []
+    other = PR.plan({"mode": "chunked", "chunkTokens": 1024, "aboveTokens": 2048},
+                    source=PR.SUBMISSION)
+    with PR.plan_scope(other):
+        tasks.sweep("replanned", root, model_provider=_cuda_model,
+                    run_directory=run_dir, log=lines.append)
+    assert calls == [(False, CUDA_DEFAULT), (True, CUDA_DEFAULT)]
+    assert len([line for line in lines
+                if "keep the prompt reading it was started with (prompts "
+                   "longer than 8,192 tokens are read in chunks of 4,096 "
+                   "tokens; shorter prompts are read in a single pass), not "
+                   "this job's, so every cell is scored the same way." in line]) == 1
 
 
 def test_a_sweep_started_before_this_keeps_its_single_pass_when_resumed(

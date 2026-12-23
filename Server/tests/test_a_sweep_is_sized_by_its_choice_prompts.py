@@ -62,7 +62,12 @@ def test_a_sweep_is_sized_by_its_longest_choice_prompt(site):
     # The 100,000-word packet, not the study's 217,230-token task prompts
     # (a sweep never reads those) and not the 2,048-token allowance.
     assert data["longestPromptTokens"] == PACKET
-    assert data["contextTokens"] == PACKET + 8192
+    # A choice readout generates nothing: the prompt and one option token,
+    # not the prompt plus the study's 8,192-token maxTokens.
+    assert data["longestOptionTokens"] == 1
+    assert data["contextTokens"] == PACKET + 1
+    assert (data["sweepSizedBy"], data["promptTokensBasis"]) == (
+        "choiceReadout", "measured")
     assert "promptLengthNotMeasured" not in data
     assert ("Sized for the longest of the sweep's choice prompts "
             "(100,000 tokens)") in memory["message"]
@@ -75,17 +80,49 @@ def test_a_sweep_is_sized_by_its_longest_choice_prompt(site):
 
 def test_a_choice_prompt_the_card_cannot_hold_refuses_before_the_queue(site):
     # 51.75 GiB of weights and 65,536 bytes of cache per token over
-    # 217,230 + 8,192 tokens: 65.8 GiB, more than a 64 GB card.
+    # 217,230 + 1 tokens: 65.0 GiB, more than a 64 GB card.
     _logprob_shift(site, words=LONG)
     memory = _memory(_submit(site, verb="sweep", vram=64))
     assert memory["status"] == "fail"
     assert memory["data"]["memoryFit"] == "exceeds"
     assert memory["data"]["longestPromptTokens"] == LONG
-    # The same study with a short decision item is sized as before.
+    assert memory["data"]["contextTokens"] == LONG + 1
+
+
+def test_a_short_choice_prompt_changes_nothing_about_the_price(site):
+    """The sweep's generations still need what they needed: a choice prompt
+    shorter than that is reported, and the card is sized as before."""
+    _sweep(site, {"metric": "markerDensity"}, {})
+    before = _memory(_submit(site, verb="sweep", vram=64))
     _logprob_shift(site, words=900)
     memory = _memory(_submit(site, verb="sweep", vram=64))
-    assert memory["status"] != "fail"
-    assert memory["data"]["longestPromptTokens"] == 900
+    data = memory["data"]
+    assert memory["status"] == before["status"] != "fail"
+    assert data["contextTokens"] == before["data"]["contextTokens"] == 2048 + 8192
+    assert data["estimatedBytes"] == before["data"]["estimatedBytes"]
+    assert (data["longestPromptTokens"], data["sweepSizedBy"],
+            data["promptTokensBasis"]) == (900, "generationAllowance", "allowance")
+    assert ("The sweep's longest choice prompt is 900 tokens, less than its "
+            "generations need, so the cache is sized as before") in memory["message"]
+
+
+def test_the_choice_prompt_and_the_generation_budget_are_never_added(site):
+    """A choice readout reads its prompt and its options; a generation reads
+    a development prompt and writes up to the budget. No pass holds both, so
+    a large reasoning budget beside a long choice prompt must not refuse a
+    sweep that the same card ran before."""
+    _sweep(site, {"metric": "markerDensity"}, {})
+    _edit(site, reasoningEffort="medium", reasoningMaxTokens=98_304)
+    before = _memory(_submit(site, verb="sweep", vram=60))
+    assert before["status"] != "fail"
+    _logprob_shift(site)                      # a 100,000-token choice prompt
+    memory = _memory(_submit(site, verb="sweep", vram=60))
+    data = memory["data"]
+    # 2,048 + 8,192 + 98,304 for a generation is more than 100,000 + 1.
+    assert data["contextTokens"] == 2048 + 8192 + 98_304
+    assert data["sweepSizedBy"] == "generationAllowance"
+    assert data["certainBytes"] == before["data"]["certainBytes"]
+    assert memory["status"] == before["status"]
 
 
 def test_the_planner_steps_the_reading_down_for_a_long_choice_prompt(site):
@@ -99,6 +136,7 @@ def test_the_planner_steps_the_reading_down_for_a_long_choice_prompt(site):
     assert pr.rule_of_plan(_plan_in(swept.command)) == \
         pr.rule_of_plan(_plan_in(run.command))
     assert pr.rule_of_plan(_plan_in(swept.command))["chunkTokens"] == 2048
+    assert _plan_in(swept.command)["basis"]["steppedDownFrom"]["chunkTokens"] == 4096
 
 
 def test_per_concept_choice_files_are_sized_by_the_longest_of_them(site):

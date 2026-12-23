@@ -22,14 +22,20 @@ migration that rewrites frozen bytes.
     choice items are read by the rule the sweep's generation uses. Steering
     lands where it did: at the end of the prompt and at each option token. A
     prompt under the rule's threshold is read exactly as before. The sweep
-    records `answerTokenReadoutsFollowRule: true`. A sweep started before
-    this keeps its single pass when resumed, and its log says so.
+    records `answerTokenReadoutsFollowRule: true`. A resumed sweep keeps
+    the reading its record states, and one started before this keeps its
+    single pass, so every cell of one sweep is scored the same way; its log
+    says so.
   - **The memory check measures the choice prompts.** For a sweep,
-    `submit` and `submit-bundle` count the declared choice files and size
-    the card by the longest, where they used a 2,048-token allowance and
-    answered that the job fits. The reading sent to the job is planned from
-    that length, and weights and cache that cannot fit the card refuse
-    before the queue. A sweep with another objective is sized as before.
+    `submit` and `submit-bundle` count the declared choice files, where
+    they used a 2,048-token allowance and answered that the job fits. The
+    card is sized by the larger of two passes: a choice readout (the
+    longest choice prompt and its longest option) and a generation (priced
+    as before). When the choice readout is the larger, the reading sent to
+    the job is planned from it, and weights and cache that cannot fit the
+    card refuse before the queue. A sweep with a short choice prompt, or
+    another objective, is sized as before. A pipeline is still sized by
+    its task prompts alone.
 
 ## [0.9.28] — 2026-12-22
 

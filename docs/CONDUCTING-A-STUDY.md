@@ -1795,9 +1795,13 @@ A sweep's answer-token readouts follow the sweep's rule in the same way: the
 choice rows of a `logprobShift` objective (for the baseline, every cell, and
 every matched control) and the choice items of its battery. A sweep whose
 decision item is a long document can therefore be scored on the card that
-runs the study. The sweep records `answerTokenReadoutsFollowRule: true`, and
-a sweep started before this keeps its single pass when resumed, so every
-cell of one sweep is scored the same way; its log says so. Through 0.9.28 a
+runs the study. The sweep records `answerTokenReadoutsFollowRule: true`. A
+resumed sweep keeps the reading its record states, and one started before
+this keeps its single pass, so every cell of one sweep is scored the same
+way; its log says so. For such a sweep the memory check at submission
+measures the declared choice files and sizes the card by the longer of a
+choice readout and a generation; a pipeline is still sized by its task
+prompts alone. Through 0.9.28 a
 sweep's objective read every prompt in one pass. Other uses of answer-token
 scoring (a capability battery scored outside a run or a sweep, optvec, and
 J-lens) read in one pass, and the Mac's own engine reads every readout's

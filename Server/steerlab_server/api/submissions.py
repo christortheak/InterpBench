@@ -2380,7 +2380,8 @@ def _measure_choice_prompts(manifest: Manifest, choice_texts: dict | None) -> di
     Like :func:`_measure_prompts`, never raises and never downloads. A row
     this cannot read is skipped: the sweep's own loader refuses it by name
     when the sweep starts. The sweep's development prompts and battery are
-    not counted; they are short by design."""
+    not counted; the memory check keeps their allowance beside this count
+    (:func:`_check_memory_fit`)."""
     files = _sweep_choice_files(manifest)
     unread = [rel for rel in files
               if not isinstance((choice_texts or {}).get(rel), str)]
@@ -2389,6 +2390,7 @@ def _measure_choice_prompts(manifest: Manifest, choice_texts: dict | None) -> di
                 "reason": ("the sweep's choice prompts ("
                            + ", ".join(unread) + ") could not be read here")}
     prompts: list[str] = []
+    options: set[str] = set()
     for rel in files:
         for line in choice_texts[rel].splitlines():
             try:
@@ -2401,6 +2403,8 @@ def _measure_choice_prompts(manifest: Manifest, choice_texts: dict | None) -> di
                 else row.get("text")
             if isinstance(prompt, str):
                 prompts.append(prompt)
+                if isinstance(row.get("options"), list):
+                    options.update(o for o in row["options"] if isinstance(o, str))
     if not prompts:
         return {"measured": False,
                 "reason": "the sweep's choice prompt files have no readable rows"}
@@ -2419,6 +2423,11 @@ def _measure_choice_prompts(manifest: Manifest, choice_texts: dict | None) -> di
             system_prompt=manifest.system_prompt,
             qwen_thinking_enabled=manifest.qwen_thinking_enabled,
         ).prompt_token_count for prompt in prompts]
+        # The readout feeds each option's tokens after the prompt, encoded
+        # as ``logprob.score_options`` encodes them.
+        longest_option = max(
+            (len(tokenizer(option, add_special_tokens=False).input_ids)
+             for option in options), default=0)
     except Exception as exc:  # noqa: BLE001 - the sweep's own render refuses loudly
         return {"measured": False,
                 "reason": (f"the sweep's choice prompts could not be rendered "
@@ -2429,6 +2438,7 @@ def _measure_choice_prompts(manifest: Manifest, choice_texts: dict | None) -> di
     except Exception:  # noqa: BLE001 - the window is reported, never needed
         window = None
     return {"measured": True, "longestPromptTokens": max(counts),
+            "longestOptionTokens": longest_option,
             "promptCount": len(counts), "renderings": 1,
             "contextWindow": window, "promptsMeasured": SWEEP_CHOICE_PROMPTS}
 
@@ -2502,10 +2512,14 @@ def _check_memory_fit(manifest: Manifest | None,
                       measured: dict | None = None) -> dict:
     """Size one GPU against the study (issue #6).
 
-    A sweep whose objective is ``logprobShift`` is sized by its longest
-    choice prompt (``choice_texts``; ``data.promptsMeasured`` says so): the
-    baseline, every cell, and every matched control read those rows by the
-    job's reading.
+    A sweep whose objective is ``logprobShift`` makes two kinds of pass, and
+    is sized by the larger: a choice readout, which reads a choice prompt
+    (``choice_texts``, measured) and then only its option tokens, generating
+    nothing; and a generation on a development prompt, priced as every sweep
+    was before, by the prompt allowance plus ``maxTokens`` and
+    ``reasoningMaxTokens``. ``data.promptsMeasured`` says the choice prompts
+    were measured and ``data.sweepSizedBy`` which pass governs, so a long
+    decision item is priced as what it is and a short one changes nothing.
 
     ``measured`` is the submission's one count of its task prompts
     (:func:`_measure_prompts`, made once in :func:`_preflight_report` and
@@ -2602,6 +2616,22 @@ def _check_memory_fit(manifest: Manifest | None,
                      else PREFLIGHT_PROMPT_BUDGET_TOKENS)
     reasoning = int(manifest.reasoning_max_tokens or 0)
     generation = manifest.max_tokens + reasoning
+    choice_measured = bool(measured["measured"] and measured.get(
+        "promptsMeasured") == SWEEP_CHOICE_PROMPTS)
+    choice_governs = False
+    if choice_measured:
+        # A choice readout generates nothing: its context is the prompt and
+        # the longest option. The sweep's generations read development
+        # prompts, priced by the allowance as before. The card holds the
+        # larger of the two, never their sum.
+        longest_choice = prompt_tokens
+        option_tokens = int(measured.get("longestOptionTokens") or 0)
+        choice_governs = (longest_choice + option_tokens
+                          > PREFLIGHT_PROMPT_BUDGET_TOKENS + generation)
+        if choice_governs:
+            generation = option_tokens
+        else:
+            prompt_tokens = PREFLIGHT_PROMPT_BUDGET_TOKENS
     context = prompt_tokens + generation
     data: dict = {
         "modelId": manifest.model_id,
@@ -2612,7 +2642,9 @@ def _check_memory_fit(manifest: Manifest | None,
         "promptLengthMeasured": measured["measured"],
         "longestPromptTokens": (measured.get("longestPromptTokens")
                                 if measured["measured"] else None),
-        "promptTokensBasis": "measured" if measured["measured"] else "allowance",
+        "promptTokensBasis": ("measured" if measured["measured"]
+                              and (choice_governs or not choice_measured)
+                              else "allowance"),
         "maxTokens": manifest.max_tokens,
         "reasoningMaxTokens": reasoning,
         "gpuType": gpu_type,
@@ -2625,13 +2657,24 @@ def _check_memory_fit(manifest: Manifest | None,
         f" The prompt length was not measured ({measured['reason']}), so the "
         f"cache is sized for a {PREFLIGHT_PROMPT_BUDGET_TOKENS:,}-token prompt "
         "allowance; a longer prompt needs more."))
-    if measured["measured"] and measured.get("promptsMeasured"):
-        # A sweep sized by its choice prompts says which prompts it measured.
+    if choice_measured:
+        # A sweep says which prompts it measured and which pass it is sized by.
         data["promptsMeasured"] = measured["promptsMeasured"]
-        unmeasured_note = (
-            " Sized for the longest of the sweep's choice prompts "
-            f"({prompt_tokens:,} tokens), which its objective reads for the "
-            "baseline, every cell, and every control.")
+        data["longestOptionTokens"] = option_tokens
+        data["sweepSizedBy"] = ("choiceReadout" if choice_governs
+                                else "generationAllowance")
+        if choice_governs:
+            unmeasured_note = (
+                " Sized for the longest of the sweep's choice prompts "
+                f"({longest_choice:,} tokens), which its objective reads for "
+                "the baseline, every cell, and every control.")
+        else:
+            data["promptAllowanceTokens"] = PREFLIGHT_PROMPT_BUDGET_TOKENS
+            unmeasured_note = (
+                f" The sweep's longest choice prompt is {longest_choice:,} "
+                "tokens, less than its generations need, so the cache is "
+                f"sized as before: a {PREFLIGHT_PROMPT_BUDGET_TOKENS:,}-token "
+                "prompt allowance plus maxTokens and reasoningMaxTokens.")
     unread_agents = measured.get("agentArmsNotMeasured")
     if unread_agents:
         data["agentArmsNotMeasured"] = unread_agents

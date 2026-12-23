@@ -310,23 +310,37 @@ def _sweep_with_spec(name, manifest, model, root, spec, criterion, objective,
     # own prompt reading, as a study run's do: a long choice prompt is read in
     # the chunks the sweep's generation would read it in, for the baseline,
     # every cell, and every matched control alike. A new sweep records that
-    # it does (``prompt_reading.READOUTS_KEY``); a resumed sweep continues as
-    # it began, so one started before this keeps its single pass and every
-    # cell of one sweep is scored the same way. Handed on only when the
-    # reading chunks at all, so every other sweep's calls are unchanged.
-    readout_reading = prompt_reading.readout_reading(
-        prompt_reading.active_reading.get(), resumed_from=resume_directory)
+    # it does (``prompt_reading.READOUTS_KEY``). A resumed sweep continues as
+    # it began, by its own record and not by this job's reading (nothing
+    # compares a resumed sweep's readings, so a plan could differ): the rule
+    # the record states when it carries the mark, and a single pass when it
+    # does not, so every cell of one sweep is scored the same way. Handed on
+    # only when the reading chunks at all, so every other sweep's calls are
+    # unchanged.
+    sweep_reading = prompt_reading.active_reading.get()
+    readout_reading = sweep_reading
+    if resume_directory is not None:
+        _then, parked_entry, _note = prompt_reading.run_directory_reading(
+            resume_directory)
+        readout_reading = (prompt_reading.recorded_readout_reading(
+            resume_directory) or sweep_reading)
+        if not prompt_reading.readouts_follow_rule(parked_entry):
+            if prompt_reading.chunks_any_prompt(sweep_reading):
+                _log("note: this sweep was started before a sweep's "
+                     "answer-token readouts (its choice rows and its "
+                     "battery's choice items) read prompts by the sweep's "
+                     "prompt reading, so they continue in a single pass at "
+                     "every length, as its finished cells were scored. Start "
+                     "a new sweep to read them in chunks.")
+        elif (sweep_reading is not None and readout_reading is not None
+              and not readout_reading.reads_like(sweep_reading)):
+            _log("note: this sweep's answer-token readouts keep the prompt "
+                 "reading it was started with ("
+                 f"{prompt_reading.describe(readout_reading.rule())}), not "
+                 "this job's, so every cell is scored the same way.")
     readout_kwargs = ({"reading": readout_reading}
                       if prompt_reading.chunks_any_prompt(readout_reading)
                       else {})
-    if (resume_directory is not None and readout_reading is None
-            and prompt_reading.chunks_any_prompt(
-                prompt_reading.active_reading.get())
-            and objective.metric == "logprobShift"):
-        _log("note: this sweep was started before its choice objective read "
-             "prompts by the sweep's prompt reading, so its choice rows "
-             "continue in a single pass at every length, as its finished "
-             "cells were scored. Start a new sweep to read them in chunks.")
     choice_baseline_by_hash: dict[str, dict[str, float]] = {}
     if objective.metric == "logprobShift":
         for concept_ref in manifest.concepts:
