@@ -12,6 +12,8 @@ migration that rewrites frozen bytes.
 
 ## [Unreleased]
 
+## [0.9.28] — 2026-12-22
+
 - **A study that pins a vector can be packaged** (both clients; reported on
   the first use of a lens-direction sweep). `remote package` asked a pinned
   lens direction for a `stories.jsonl` it cannot have, and the Mac's bundle
@@ -36,16 +38,26 @@ migration that rewrites frozen bytes.
     `experiments/<study>/pinned/vector-<concept>.*`. The manifest keeps naming
     the file it pinned, and freeze does not ask git about a file under
     `runs/`.
-  - **The engine no longer replaces a vector it already holds.** A bundle
+  - **The engine checks a pinned vector before it replaces one.** A bundle
     whose files under `runs/` match what the engine holds leaves them alone
     and lists them as `alreadyPresent`. A pinned vector that differs from the
     engine's copy at the same path is refused at submission, before anything
     is queued, with a repair. Before, the engine's copy was replaced without
     a word.
+  - **Known limits of that check, held for a later release.** It follows the
+    path as the study spells it, so a vector attached through a symlinked
+    folder or a path with `..` is not covered. It is made before the files
+    are written, so two imports that overlap on one engine are not covered.
+    Other files under `runs/` (an agent's vector, an adapter) are still
+    replaced when their bytes differ. A frozen study whose concepts have
+    names that differ only in case keeps one copy of a vector for both, so
+    run `experiment verify` after restoring from that copy.
   - **Attaching a concept to a study type that will not use it says so.** An
     agent comparison and a multi-agent study record the concept and do not
     extract, sweep, verify, or package it. The attach still succeeds, with
-    the advisory `conceptNotUsedByStudyType`.
+    the advisory `conceptNotUsedByStudyType`. An agent comparison with an arm
+    taken from a promotion runs its own sweep, does use the concept, and gets
+    no advisory.
   - **The Mac packs a pinned SAE candidate roster.** Its absence from the
     bundle would have been refused on the engine, after the queue.
   - **A typed submission refusal's repair reaches the Mac's reader.** The Mac
